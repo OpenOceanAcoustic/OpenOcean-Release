@@ -13,23 +13,6 @@ from .local_windows import short_root
 CUDA_VERSION = "12.6"
 CUDA_PACKAGES = ("nvidia-cuda-runtime-cu12==12.6.77", "nvidia-cuda-nvrtc-cu12==12.6.85")
 CUDA_INSTALL_TIMEOUT = 1200
-NVRTC_PROBE = """
-import ctypes as ct, os, sys
-from pathlib import Path
-
-builtins, library = sys.argv[1:]
-if os.name == "nt":
-    directory = os.add_dll_directory(str(Path(library).parent))
-    ct.WinDLL(builtins)
-    compiler = ct.WinDLL(library)
-else:
-    ct.CDLL(builtins)
-    compiler = ct.CDLL(library)
-major, minor = ct.c_int(), ct.c_int()
-if compiler.nvrtcVersion(ct.byref(major), ct.byref(minor)):
-    raise RuntimeError("nvrtcVersion failed")
-print(f"{major.value}.{minor.value}")
-"""
 
 
 def managed_sdk(work):
@@ -37,54 +20,37 @@ def managed_sdk(work):
     return base / CUDA_VERSION
 
 
-def sdk_query(source, python, arguments):
-    from .local_build import probe, python_candidates
+def sdk_query(source, cmake, *, root=None, search=None):
+    from .local_build import probe
 
-    script = source / "tools/cuda/sdk.py"
+    script = source / "tools/cuda/sdk.cmake"
     if not script.is_file():
-        raise ValueError(f"PE 源码缺少 CUDA 工具：{script}")
-    interpreters = python_candidates(None, docs=True) if not python else [python]
-    if not interpreters:
-        raise ValueError("检查 CUDA 开发文件需要可用的 Python。")
-    return json.loads(probe([str(interpreters[0]), "-I", "-B", str(script), *arguments], timeout=20))
+        raise ValueError(f"PE 源码缺少 CUDA Toolkit 探测入口：{script}")
+    arguments = [str(cmake)]
+    if root:
+        arguments.append(f"-DOO_CUDA_ROOT={Path(root).expanduser().as_posix()}")
+    if search:
+        arguments.append(f"-DOO_CUDA_SEARCH={Path(search).as_posix()}")
+    return json.loads(probe([*arguments, "-P", str(script)], timeout=20))
 
 
-def cuda_candidates(source, work, python=None):
+def cuda_candidates(source, work, cmake):
     managed = managed_sdk(work) / "nvidia"
-    # sdk.py searches the NVIDIA installation and explicit environment settings.
-    # Pass only the managed installation as an additional automatic location.
-    extra = ["--search", str(managed)] if managed.is_dir() else []
-    return sdk_query(source, python, extra)
+    return sdk_query(source, cmake, search=managed if managed.is_dir() else None)
 
 
-def resolve_cuda(source, work, root=None, python=None):
+def resolve_cuda(source, work, cmake, root=None):
     root = root or os.getenv("OPENOCEAN_CUDA_ROOT")
     if root:
-        return sdk_query(source, python, ["--root", str(root)])
-    candidates = cuda_candidates(source, work, python)
+        return sdk_query(source, cmake, root=root)
+    candidates = cuda_candidates(source, work, cmake)
     if not candidates:
         raise ValueError("未找到 CUDA 开发文件（cuda.h、NVRTC 和 builtins）。"
                          "请安装 NVIDIA CUDA Toolkit，或在 Release 中准备 CUDA 开发依赖。")
-    # The PE resolver lists Toolkit installations before the additional managed root.
     return candidates[0]
 
 
-def verify_nvrtc(sdk, python):
-    from .local_build import probe
-
-    if not python or not python.is_file():
-        raise ValueError("从 CUDA 源码生成 PTX 需要当前构建工具链的 Python 解释器。")
-    try:
-        version = probe([str(python), "-I", "-B", "-c", NVRTC_PROBE,
-                         sdk["builtins"], sdk["library"]], timeout=20).strip()
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise ValueError(f"无法加载 NVRTC 或 builtins（{sdk['root']}）：{error}") from error
-    if version != sdk["version"]:
-        raise ValueError(f"CUDA 头文件版本 {sdk['version']} 与 NVRTC {version} 不匹配：{sdk['root']}")
-    return version
-
-
-def prepare_cuda(source, work):
+def prepare_cuda(source, work, cmake):
     """Install NVIDIA's matched components in a private directory after approval."""
     from .local_build import external_options, msvc_python_candidates, probe
     from .local_runner import execution_lock
@@ -97,9 +63,7 @@ def prepare_cuda(source, work):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with execution_lock(destination.parent / ".lock", "另一个 Release 进程正在准备 CUDA 开发组件。"):
         if destination.exists():
-            sdk = sdk_query(source, bootstrap, ["--root", str(destination / "nvidia")])
-            verify_nvrtc(sdk, bootstrap)
-            return sdk
+            return sdk_query(source, cmake, root=destination / "nvidia")
         with tempfile.TemporaryDirectory(prefix=".cuda-", dir=destination.parent) as folder:
             stage = Path(folder)
             environment = stage / "venv"
@@ -119,8 +83,7 @@ def prepare_cuda(source, work):
             except subprocess.TimeoutExpired as error:
                 raise ValueError("下载 NVIDIA CUDA 开发组件超时。请检查到 PyPI 的网络后重试。") from error
             root = install / "nvidia"
-            sdk = sdk_query(source, bootstrap, ["--root", str(root)])
-            verify_nvrtc(sdk, bootstrap)
+            sdk_query(source, cmake, root=root)
             # Keep the wheel metadata and licenses next to the files they cover.
             install.rename(destination)
-        return sdk_query(source, bootstrap, ["--root", str(destination / "nvidia")])
+        return sdk_query(source, cmake, root=destination / "nvidia")

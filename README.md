@@ -40,7 +40,7 @@ plan = ReleasePlan().existing_release("2026.9.26.1").publish(True)
 
 ## 本地桌面构建与分发
 
-OpenOcean Release 可以作为 Windows 独立桌面工具使用。它读取 Field 库提供的构建能力，组织编译、安装和组包。可在本机使用 UCRT64 或 MSVC，也可通过 SSH 使用 Linux 构建主机。各 Field 库负责自己的依赖和编译规则。
+OpenOcean Release 可以作为 Windows 独立桌面工具使用。它读取 Field 库提供的构建能力，组织编译、安装和组包。可在本机使用 UCRT64 或 MSVC，Linux 构建主机支持 SSH 和本机 WSL。各 Field 库负责自己的依赖和编译规则。
 
 从源码启动和打包时，使用 Windows x64 CPython 3.11 或更新版本的独立环境。
 
@@ -51,6 +51,10 @@ python tools/package_desktop.py --output dist/desktop
 ```
 
 解压便携 ZIP 后运行 `OpenOcean-Release.exe`。先选择构建主机并查询环境，再选择组件、模型与 Static／Shared，最后预览和执行。本地路径与选项保存在 EXE 同目录的 `config.json`。便携包内的 `server-source/` 可供 Linux 主机使用，Linux 仍需自己的 Python 与相应的构建工具。
+
+在「Linux 主机」的连接方式中选择「本机 WSL」和发行版，Release 使用 `wsl.exe` 调用同一套 Linux 构建、日志和产物流程。填写发行版中的 Linux 路径，也可以把 `server-source/` 和模型源码上传到该发行版的工作目录。
+
+RAM／RAMGeo 选择 CUDA 时，Release 调用 PE `main` 中的 `tools/cuda/sdk.cmake` 查找 NVIDIA CUDA Toolkit 或版本匹配的头文件、NVRTC 与 builtins。每个目标在自己的文件系统内探测。可通过界面的 CUDA 开发目录或 `--cuda-root` 覆盖路径。原生 CUDA 构建通过 NVRTC 生成 PTX，Python 绑定依所选产物启用。
 
 服务器预览、封存和公开发布继续使用本页原有命令。
 

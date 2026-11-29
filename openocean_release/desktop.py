@@ -35,7 +35,7 @@ LABELS = {"cpp": "C++ SDK", "c": "C 接口", "cli": "命令行 EXE", "fieldcore"
           "runner": "FieldCore Runner", "python": "Python", "matlab": "MATLAB", "wasm": "WASM",
           "static": "Static", "shared": "Shared"}
 STATUS = {"waiting": "等待", "running": "执行中", "succeeded": "成功", "failed": "失败",
-          "skipped": "跳过", "cancelled": "已取消", "disconnected": "SSH 已断开"}
+          "skipped": "跳过", "cancelled": "已取消", "disconnected": "主机连接中断"}
 ACTIVITIES = {"target-inspect": "主机查询", "target-upload": "源码上传", "target-cuda-install": "CUDA 依赖",
               "target-python-plan": "Python 依赖检查", "target-python-install": "Python 环境准备",
               "target-plan": "生成构建计划", "target-fetch": "产物下载", "target-cancel": "取消远端任务"}
@@ -762,7 +762,7 @@ class ReleaseWindow(QWidget):
         self.result_sections.addWidget(terminal)
         self.cancel = action("取消执行", enabled=False)
         self.cancel.clicked.connect(self.stop)
-        self.reconnect = action("重连 SSH", enabled=False)
+        self.reconnect = action("重连主机", enabled=False)
         self.reconnect.clicked.connect(self.resume_ssh)
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setObjectName("terminalLog")
@@ -983,15 +983,15 @@ class ReleaseWindow(QWidget):
         summaries = [f"分发版本号  {version}\n{overview}" if version else overview]
         for task in tasks:
             label = {"sdk": "只准备依赖", "docs": "离线站点和 ZIP", "release-docs": "附带 API 文档", "package": "分发包",
-                     "clone": "克隆源码", "ssh": "Linux SSH", "batch-publish": "汇总产物与文档"}[task["kind"]]
+                     "clone": "克隆源码", "ssh": "Linux 主机", "batch-publish": "汇总产物与文档"}[task["kind"]]
             lines = [f"{task['name']}  ·  {label}"]
             if task["kind"] == "clone":
                 lines += [PRODUCTS[task["role"]], task["url"], task["ref"] or "远端默认分支", task["destination"]]
                 summaries.append("\n".join(lines))
                 continue
             if task["kind"] == "ssh":
-                from .local_ssh import SshTarget
-                server = SshTarget(task["connection"])
+                from .local_ssh import LinuxTarget
+                server = LinuxTarget(task["connection"])
                 lines.append("终端入口  " + shell_command(server.argv([server.python, "-B", server.release / "main.py",
                              "local", "execute", task["remote_plan"]])))
                 for step in task["previews"]:
@@ -1212,7 +1212,7 @@ class ReleaseWindow(QWidget):
         self.cancelled = False
         self.cloning = False
         self.workflow_log = self.run_root / "workflow.log"
-        self.activity("SSH", f"重连批次 {self.run_root.name}")
+        self.activity("主机连接", f"重连批次 {self.run_root.name}")
         self.process.start(command, [*args, "--resume"])
         self.saved_batch.setEnabled(False)
         self.timer.start()
@@ -1224,11 +1224,11 @@ class ReleaseWindow(QWidget):
             plan = read_json(self.run_root / "plan.json") if self.run_root else {"tasks": []}
             remote = next((task for task in plan["tasks"] if task["kind"] == "ssh" and task["name"] in running), None)
             if remote:
-                from .local_ssh import SshTarget
+                from .local_ssh import LinuxTarget
 
                 def cancel_remote():
                     try:
-                        SshTarget(remote["connection"]).call("cancel", remote["remote_plan"], timeout=15)
+                        LinuxTarget(remote["connection"]).call("cancel", remote["remote_plan"], timeout=15)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.completed.emit("target-cancel", None, str(error))
 
@@ -1261,7 +1261,7 @@ class ReleaseWindow(QWidget):
         self.fetch_selection(self.artifacts.currentItem())
         disconnected = (self.last_summary or {}).get("status") == "disconnected"
         self.reconnect.setEnabled(disconnected)
-        self.message.setText("SSH 已断开，可通过原批次重新连接。" if disconnected else
+        self.message.setText("主机连接中断，可通过原批次重新连接。" if disconnected else
                              "已取消" if self.cancelled else f"批次结束 · 退出代码 {code}")
         self.activity("执行", self.message.text())
         self.workflow_log = None

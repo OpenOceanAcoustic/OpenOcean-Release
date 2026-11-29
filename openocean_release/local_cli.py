@@ -9,7 +9,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from .local_build import (HOST, HOST_MSVC, Msvc, BuildRequest, PRODUCTS, application_argv, csv,
+from .local_build import (HOST, HOST_MSVC, Msvc, BuildRequest, PRODUCTS, application_argv, build_cmake, csv,
                           detect_msys, distribution_plan, profile_paths, read_json)
 from .local_cuda import resolve_cuda
 from .local_msvc import installations
@@ -91,7 +91,7 @@ def make_request(args, source, toolchain, work):
     cuda = args.device == "cuda" or bool(args.cuda_root)
     root = path(args.cuda_root)
     if cuda and not args.package_only:
-        root = Path(resolve_cuda(source, work, root, path(args.python))["root"])
+        root = Path(resolve_cuda(source, work, build_cmake(toolchain), root)["root"])
     if isinstance(toolchain, Msvc):
         work /= "msvc"
     build, prefix = profile_paths(work, args.product, components, models, cuda, args.config)
@@ -134,7 +134,7 @@ def main(argv=None):
     execute.add_argument("plan", type=Path)
     execute.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     execute.add_argument("--server-worker", action="store_true", help=argparse.SUPPRESS)
-    execute.add_argument("--resume", action="store_true", help="Reconnect to an interrupted SSH run.")
+    execute.add_argument("--resume", action="store_true", help="Reconnect to an interrupted Linux-host run.")
     inspect = commands.add_parser("inspect", help="Read the target's available tools and product options.")
     inspect.add_argument("--workspace", type=Path, required=True)
     inspect.add_argument("--work", type=Path, required=True)
@@ -150,7 +150,7 @@ def main(argv=None):
     server.add_argument("operation", choices=("inspect", "prepare", "start", "status", "download", "cancel",
                                                "python-plan", "python-install", "cuda-install"))
     server.add_argument("operands", nargs="*")
-    batch = commands.add_parser("batch", help="Plan a distribution with one or more local/SSH targets.")
+    batch = commands.add_parser("batch", help="Plan a distribution with one or more local, SSH or WSL targets.")
     batch.add_argument("configuration", type=Path)
     batch.add_argument("--execute", action="store_true")
     batch.add_argument("--install-python-deps", action="store_true",

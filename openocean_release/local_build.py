@@ -417,9 +417,9 @@ def check_build_environment(cmake: Path, msys: Path | None, req: BuildRequest, n
     if missing:
         raise ValueError(f"{req.role} 缺少本机构建依赖：\n" + "\n".join(missing))
     if req.cuda:
-        from .local_cuda import sdk_query, verify_nvrtc
+        from .local_cuda import sdk_query
 
-        verify_nvrtc(sdk_query(req.source, req.python, ["--root", str(req.cuda)]), req.python)
+        sdk_query(req.source, cmake, root=req.cuda)
     for kind, toolchain, _, _ in nodes:
         prefix = req.prefix if kind == "none" else req.prefix / kind
         roots = [str(path) for path in (req.dependencies, prefix, req.sdk,

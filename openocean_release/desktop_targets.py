@@ -18,12 +18,12 @@ from .local_build import PRODUCTS, detect_msys
 from .local_cuda import CUDA_INSTALL_TIMEOUT, CUDA_VERSION
 from .local_environment import matching_builds
 from .local_msvc import installations
-from .local_ssh import SshTarget, aliases, endpoint
+from .local_ssh import LinuxTarget, aliases, endpoint, wsl_distributions
 from .local_targets import inspect_target, prepare_target_cuda
 
 
-TARGETS = {"ucrt64": "本机 UCRT64", "msvc": "本机 MSVC", "linux": "SSH 主机"}
-TARGET_NAMES = {"ucrt64": "UCRT64", "msvc": "MSVC", "linux": "SSH Linux"}
+TARGETS = {"ucrt64": "本机 UCRT64", "msvc": "本机 MSVC", "linux": "Linux 主机"}
+TARGET_NAMES = {"ucrt64": "UCRT64", "msvc": "MSVC", "linux": "Linux"}
 PATHS = {"python": "Python", "cuda": "CUDA 开发目录",
          "deps": "第三方 CMake 搜索目录", "node": "Node 构建依赖"}
 UCRT_PATHS = {"matlab": "MATLAB EXE", "offline": "Python 离线依赖"}
@@ -68,12 +68,20 @@ class TargetPane(QWidget):
         toolbar.addWidget(self.shared)
         if target == "linux":
             hosts = aliases()
+            distributions = wsl_distributions()
             self.mode = ComboBox()
             self.mode.addItem("SSH 配置别名", userData="alias")
             self.mode.addItem("IP 地址或主机名", userData="direct")
-            self.mode.setCurrentIndex(1 if settings.get("mode") == "direct" or not hosts and not settings.get("alias") else 0)
+            if distributions:
+                self.mode.addItem("本机 WSL", userData="wsl")
+            default_mode = settings.get("mode") or ("alias" if hosts else "direct")
+            index = {"alias": 0, "direct": 1, "wsl": 2}.get(default_mode, 1)
+            self.mode.setCurrentIndex(index if index < self.mode.count() else 1)
             form.addRow("连接方式", self.mode)
             self.options["alias"] = combo(form, "SSH 别名", settings.get("alias", hosts[0] if hosts else ""), hosts)
+            self.options["distribution"] = combo(form, "WSL 发行版",
+                                                 settings.get("distribution", distributions[0] if distributions else ""),
+                                                 distributions)
             self.options["address"] = combo(form, "地址", settings.get("address"))
             self.options["address"].lineEdit().setPlaceholderText("服务器 IP 或主机名")
             self.options["user"] = combo(form, "用户名", settings.get("user"))
@@ -117,8 +125,8 @@ class TargetPane(QWidget):
         if target == "linux":
             self.options["identity"] = combo(details, "SSH 私钥路径（可选）", settings.get("identity"))
             self.options["identity"].lineEdit().setPlaceholderText("使用 OpenSSH 已配置的密钥")
-            for key, label in (("release", "服务器 Release 源码"), ("workspace", "服务器源码工作区"),
-                               ("work", "服务器构建目录")):
+            for key, label in (("release", "Linux Release 源码"), ("workspace", "Linux 源码工作区"),
+                               ("work", "Linux 构建目录")):
                 self.options[key] = combo(details, label, settings.get(key, ""))
             self.download = CheckBox("下载成功的 Linux 包")
             self.download.setChecked(settings.get("download", True))
@@ -126,17 +134,22 @@ class TargetPane(QWidget):
             self.download.toggled.connect(page.owner.schedule_save)
 
             def show_connection_fields():
-                direct = self.mode.currentData() == "direct"
-                for field, visible in ((self.options["alias"], not direct), (self.options["address"], direct),
-                                       (self.options["user"], direct), (self.port, direct)):
+                mode = self.mode.currentData()
+                direct = mode == "direct"
+                for field, visible in ((self.options["alias"], mode == "alias"), (self.options["address"], direct),
+                                       (self.options["user"], direct), (self.port, direct),
+                                       (self.options["distribution"], mode == "wsl")):
                     field.setVisible(visible)
                     form.labelForField(field).setVisible(visible)
+                identity = self.options["identity"]
+                identity.setVisible(mode != "wsl")
+                details.labelForField(identity).setVisible(mode != "wsl")
 
             show_connection_fields()
             self.mode.currentIndexChanged.connect(show_connection_fields)
             self.mode.currentIndexChanged.connect(self.connection_changed)
             self.port.valueChanged.connect(self.connection_changed)
-            for key in ("alias", "address", "user", "identity"):
+            for key in ("alias", "address", "user", "identity", "distribution"):
                 self.options[key].editTextChanged.connect(self.connection_changed)
         else:
             work = combo(details, "工作目录", settings.get("work"))
@@ -226,7 +239,7 @@ class TargetPane(QWidget):
 
     def inspect(self, build, connection):
         if connection:
-            return SshTarget(connection).call("inspect", document=build)
+            return LinuxTarget(connection).call("inspect", document=build)
         return inspect_target(build)
 
     def display(self, report, preserve=True):
@@ -291,7 +304,7 @@ class TargetPane(QWidget):
                    "源码工作区  " + str(workspace), "构建目录  " + str(report.get("work", "")),
                    label, cuda, "CUDA 设备 · " + gpu]
         if missing:
-            remedy = "上传 SSH 源码或调整远端工作区" if self.target == "linux" else "打开「本机源码与分支」"
+            remedy = "上传源码或调整 Linux 工作区" if self.target == "linux" else "打开「本机源码与分支」"
             message.append("缺少源码 · " + "、".join(missing) + "。可" + remedy + "。")
         self.show_summary("\n".join(line for line in message if line))
 
@@ -405,7 +418,7 @@ class TargetsPage(QWidget):
         sources = action("本机源码与分支")
         sources.clicked.connect(owner.show_sources)
         host_actions.addWidget(sources)
-        self.upload_button = action("上传 SSH 源码")
+        self.upload_button = action("上传到 Linux")
         self.upload_button.clicked.connect(self.upload)
         host_actions.addWidget(self.upload_button)
         host_actions.addStretch()
@@ -537,8 +550,9 @@ class TargetsPage(QWidget):
         pane = self.panes[key]
         saved = pane.values()
         if key == "linux":
-            fields = ("address", "user", "port") if saved["mode"] == "direct" else ("alias",)
-            connection = {name: saved[name] for name in ("mode", "release", "identity", *fields)}
+            fields = {"direct": ("identity", "address", "user", "port"), "alias": ("identity", "alias"),
+                      "wsl": ("distribution",)}[saved["mode"]]
+            connection = {name: saved[name] for name in ("mode", "release", *fields)}
             build = dict(workspace=saved["workspace"], work=saved["work"], sources=saved["sources"])
         else:
             connection = None
@@ -619,11 +633,12 @@ class TargetsPage(QWidget):
                 self.owner.activity("主机查询", f"{label}  开始读取构建环境")
                 try:
                     if connection:
-                        bootstrap = SshTarget({**connection, "release": "/"})
+                        bootstrap = LinuxTarget({**connection, "release": "/"})
                         machine = bootstrap.discover({**build, "release": connection["release"]})
-                        self.owner.activity("SSH", f"{label}  已连接 {machine['hostname']} ({machine['system']} {machine['architecture']})")
+                        transport = "WSL" if connection["mode"] == "wsl" else "SSH"
+                        self.owner.activity(transport, f"{label}  已连接 {machine['hostname']} ({machine['system']} {machine['architecture']})")
                         if machine["system"] != "Linux":
-                            raise ValueError("当前 SSH 构建入口需要 Linux。")
+                            raise ValueError("当前构建入口需要 Linux。")
                         connection["release"] = machine["release"]
                         build.update(workspace=machine["workspace"], work=machine["work"])
                         if not machine["release_ready"]:
@@ -674,7 +689,7 @@ class TargetsPage(QWidget):
             return
         self.owner.activity("CUDA 依赖", f"{label} · 准备 NVIDIA CUDA {CUDA_VERSION}")
         self.owner.background("target-cuda-install", lambda: (
-            SshTarget(connection).call("cuda-install", document=build, timeout=CUDA_INSTALL_TIMEOUT + 120)
+            LinuxTarget(connection).call("cuda-install", document=build, timeout=CUDA_INSTALL_TIMEOUT + 120)
             if connection else prepare_target_cuda(build)))
 
     def update_reports(self, reports):

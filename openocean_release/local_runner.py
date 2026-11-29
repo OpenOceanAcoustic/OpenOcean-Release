@@ -135,7 +135,7 @@ def run_worker(plan_file: Path, *, terminal=False, server_worker=False, resume=F
 
 def _run_worker(plan_file, terminal, server_worker, resume, plan):
     from .local_batch import package_source, publish_batch
-    from .local_ssh import Disconnected, SshTarget, endpoint, follow
+    from .local_ssh import Disconnected, LinuxTarget, endpoint, follow
 
     root = plan_file.resolve().parent
     if plan.get("host", HOST) != HOST:
@@ -152,7 +152,7 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
         resume_names = {entry["name"] for entry in result["tasks"] if entry["name"] in remote_names
                         and entry["status"] in ("disconnected", "running")}
         if not resume_names:
-            raise ValueError("此批次没有可重连的 SSH 任务。")
+            raise ValueError("此批次没有可重连的 Linux 主机任务。")
         for entry in result["tasks"]:
             if entry["name"] in resume_names or entry["name"] == "distribution":
                 entry["status"] = "waiting"
@@ -302,7 +302,7 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
             except KeyboardInterrupt:
                 if task["kind"] == "ssh":
                     try:
-                        SshTarget(task["connection"]).call("cancel", task["remote_plan"], timeout=10)
+                        LinuxTarget(task["connection"]).call("cancel", task["remote_plan"], timeout=10)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         entry["status"] = "disconnected"
                         result["status"] = "disconnected"

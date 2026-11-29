@@ -1,4 +1,4 @@
-"""OpenSSH client and target-side controls for detached Release runs."""
+"""SSH and WSL transports and target-side controls for detached Release runs."""
 
 import base64
 import ipaddress
@@ -33,7 +33,29 @@ def aliases():
                               for word in parts[1:] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", word)))
 
 
+def wsl_distributions():
+    if os.name != "nt" or not (wsl := shutil.which("wsl.exe")):
+        return []
+    try:
+        result = subprocess.run([wsl, "--list", "--quiet"], capture_output=True, timeout=5,
+                                **external_options())
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode:
+        return []
+    encoding = "utf-16-le" if b"\x00" in result.stdout else "utf-8"
+    names = result.stdout.decode(encoding, errors="replace").lstrip("\ufeff").splitlines()
+    return [name.strip() for name in names if name.strip()]
+
+
 def endpoint(config):
+    if config.get("mode") == "wsl":
+        distro = config.get("distribution", "").strip()
+        if os.name != "nt" or not shutil.which("wsl.exe"):
+            raise ValueError("找不到本机 WSL。")
+        if not distro or distro.startswith("-") or any(ord(char) < 32 for char in distro):
+            raise ValueError("请选择本机 WSL 发行版。")
+        return distro, [], f"WSL · {distro}"
     if config.get("mode") == "direct" or not config.get("alias"):
         address = config.get("address", "").strip()
         if address.startswith("[") and address.endswith("]"):
@@ -73,7 +95,7 @@ cwd = Path.cwd()
 fallback = home / "openocean"
 workspace = Path(config["workspace"]).expanduser().resolve() if config.get("workspace") else None
 release = Path(config["release"]).expanduser().resolve() if config.get("release") else None
-roots = [workspace, release.parent if release else None, cwd, fallback / "sources", home,
+roots = [workspace, release.parent if release else None, cwd, cwd.parent, fallback / "sources", home,
          *(home / name for name in ("projects", "src", "workspace", "workspaces", "repos", "code"))]
 skip = set(products) | {"OpenOcean-Release", "build", "dist", "install", "node_modules", "work"}
 frontier = [home]
@@ -112,22 +134,25 @@ print(json.dumps(dict(hostname=platform.node(), system=platform.system(), archit
 """
 
 
-class SshTarget:
+class LinuxTarget:
     def __init__(self, config):
         self.destination, self.options, self.label = endpoint(config)
-        if config.get("identity"):
+        self.wsl = config.get("mode") == "wsl"
+        if not self.wsl and config.get("identity"):
             key = Path(config["identity"]).expanduser()
             if not key.is_file():
                 raise ValueError(f"找不到指定的 SSH 私钥文件：{key}")
             self.options.extend(("-i", str(key.resolve())))
         self.release = PurePosixPath(config["release"])
         if not self.release.is_absolute() or ".." in self.release.parts:
-            raise ValueError("请输入服务器上 Release 的绝对目录。")
+            raise ValueError("请输入 Linux 主机上 Release 的绝对目录。")
         self.python = config.get("ssh_python") or "python3"
-        if not shutil.which("ssh"):
+        if not self.wsl and not shutil.which("ssh"):
             raise ValueError("找不到 Windows OpenSSH 客户端。")
 
     def argv(self, command):
+        if self.wsl:
+            return ["wsl.exe", "--distribution", self.destination, "--exec", *map(str, command)]
         return ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                 "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
                 *self.options, "--", self.destination, shlex.join(map(str, command))]
@@ -135,8 +160,9 @@ class SshTarget:
     def invoke(self, command, **kwargs):
         result = subprocess.run(self.argv(command), stderr=subprocess.PIPE, **external_options(), **kwargs)
         if result.returncode:
-            error = result.stderr.decode("utf-8", errors="replace").strip()
-            if result.returncode == 255:
+            encoding = "utf-16-le" if self.wsl and b"\x00" in result.stderr else "utf-8"
+            error = result.stderr.decode(encoding, errors="replace").strip()
+            if result.returncode == 255 and not self.wsl:
                 raise Disconnected(error or f"SSH 连接中断：{self.label}")
             raise ValueError(error or f"{self.label} 返回退出码 {result.returncode}")
         return result.stdout
@@ -327,7 +353,7 @@ def serve(action, args):
 
 
 def follow(task, output, report, write_bytes, update_tasks):
-    target = SshTarget(task["connection"])
+    target = LinuxTarget(task["connection"])
     plan = task["remote_plan"]
     step = output / "ssh-state.json"
     state = read_json(step) if step.is_file() else {"offset": 0}
@@ -363,17 +389,17 @@ def fetch_package(plan_file, task_name, remote_path):
     plan = read_json(plan_file)
     task = next((item for item in plan["tasks"] if item["name"] == task_name and item["kind"] == "ssh"), None)
     if task is None:
-        raise ValueError(f"找不到 SSH 任务：{task_name}")
+        raise ValueError(f"找不到 Linux 主机任务：{task_name}")
     summary = read_json(root / "run.json")
     entry = next((item for item in summary["tasks"] if item["name"] == task_name), None)
     if entry is None:
-        raise ValueError(f"SSH 任务没有结果记录：{task_name}")
+        raise ValueError(f"Linux 主机任务没有结果记录：{task_name}")
     rows = (row for item in entry.get("packages", ()) for row in item["packages"])
     artifact = next((row for row in rows if row["remote_path"] == remote_path), None)
     if artifact is None:
         raise ValueError(f"文件未登记为本批次的 Linux 产物：{remote_path}")
     destination = safe_member(root / task_name, remote_path)
-    SshTarget(task["connection"]).download(task["remote_plan"], {"size": artifact["size"], "path": remote_path}, destination)
+    LinuxTarget(task["connection"]).download(task["remote_plan"], {"size": artifact["size"], "path": remote_path}, destination)
     artifact["path"] = destination.relative_to(root).as_posix()
     if artifact["path"] not in entry["artifacts"]:
         entry["artifacts"].append(artifact["path"])

@@ -12,7 +12,7 @@ import sys
 from .local_assets import read_asset
 from .local_build import (HOST, HOST_MSVC, Msvc, PRODUCTS, build_cmake,
                           local_plan, matlab_candidates, msvc_python_candidates, probe, python_candidates)
-from .local_cuda import prepare_cuda, resolve_cuda, verify_nvrtc
+from .local_cuda import cuda_candidates, prepare_cuda, resolve_cuda
 from .local_environment import dependency_candidates, product_environment, recorded_builds
 from .local_msvc import tools as msvc_tools
 from .local_snapshot import source_stamp
@@ -31,11 +31,14 @@ def target_work(document, toolchain):
 
 
 def prepare_target_cuda(document):
+    from .local_cli import select_toolchain
+
     _, sources = ready_sources(document)
     pe = sources["pe"]
     if pe.status != "ready":
         raise ValueError("请先准备 OpenOcean-Field-PE 源码，再准备 CUDA 开发依赖。")
-    return prepare_cuda(pe.path, Path(document["work"]).expanduser().resolve())
+    toolchain = select_toolchain(document.get("toolchain"), document.get("msys"), document.get("visual_studio"))
+    return prepare_cuda(pe.path, Path(document["work"]).expanduser().resolve(), build_cmake(toolchain))
 
 
 def inspect_target(document):
@@ -88,16 +91,16 @@ def inspect_target(document):
         cmake = None
         notes.append(str(error))
     pe = sources["pe"]
-    if pe.status == "ready":
-        python = options.get("python")
-        if not python and len(candidates["python"]) == 1:
-            python = candidates["python"][0]
-        python = Path(python) if python else None
+    if pe.status == "ready" and cmake:
         try:
             root = options.get("cuda")
-            cuda_selected = resolve_cuda(pe.path, work, root, python)
-            cuda = [cuda_selected]
-            verify_nvrtc(cuda_selected, python)
+            if root or os.getenv("OPENOCEAN_CUDA_ROOT"):
+                cuda = [resolve_cuda(pe.path, work, cmake, root)]
+            else:
+                cuda = cuda_candidates(pe.path, work, cmake)
+                if not cuda:
+                    raise ValueError("未找到 CUDA Toolkit 的头文件、NVRTC 和配套 builtins。")
+            cuda_selected = cuda[0]
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             cuda_error = str(error)
             notes.append(cuda_error)

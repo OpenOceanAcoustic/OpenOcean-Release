@@ -54,12 +54,11 @@ def product_environment(msys, cmake, asset, source, work, paths, can_supply_core
         "matlab_bundle": "" if request.matlab and request.matlab.is_file() else "完整 .mltbx 需要本机 MATLAB。",
         "core": "" if can_supply_core else "缺少 OpenOcean-Field-Core 源码，请先准备源码。",
     }
-    python_tool = error_from(check_python, cmake, msys, request,
-                             {"python_mode": "interpreter", "bindings": "OFF"}, {})
-    state["cuda"] = python_tool
     if "wasm" in asset["components"] and msvc:
         state["wasm"] = {model: "WASM 使用原有 Emscripten 构建入口。" for model in asset["wasmModels"]}
     elif "wasm" in asset["components"]:
+        python_tool = error_from(check_python, cmake, msys, request,
+                                 {"python_mode": "interpreter", "bindings": "OFF"}, {})
         shell = [str(msys / "usr/bin/bash.exe"), "--login"] if msys else ["bash"]
         script = 'for x in emcc emcmake node npm; do command -v "$x" >/dev/null || printf "%s\n" "$x"; done; true'
         try:
