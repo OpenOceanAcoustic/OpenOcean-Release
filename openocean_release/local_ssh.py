@@ -238,10 +238,13 @@ def package_entry(root, task):
         if not path.is_file() or path.stat().st_size != row["size"]:
             raise ValueError(f"已登记产物缺失或大小不符：{path}")
         files.append({"path": (output / path.relative_to(physical)).relative_to(root).as_posix(), "size": row["size"]})
+    versions = {row.get("version") for row in data["builds"]}
+    library_version = next(iter(versions)) if len(versions) == 1 else None
     return dict(task=task["name"], role=task["role"], host=data["host"], scope=published_doc_product(task),
                 manifest=(output / manifest.relative_to(physical)).relative_to(root).as_posix(), packages=files,
                 documents=task.get("package_docs", False), package_only=task.get("package_only", False),
-                source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}))
+                source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}),
+                project=data.get("project"), library_version=library_version)
 
 
 def completed_packages(root, plan, summary):
@@ -394,23 +397,28 @@ def fetch_package(plan_file, task_name, remote_path):
     entry = next((item for item in summary["tasks"] if item["name"] == task_name), None)
     if entry is None:
         raise ValueError(f"Linux 主机任务没有结果记录：{task_name}")
-    rows = (row for item in entry.get("packages", ()) for row in item["packages"])
-    artifact = next((row for row in rows if row["remote_path"] == remote_path), None)
-    if artifact is None:
+    matched = next(((package, row) for package in entry.get("packages", ()) for row in package["packages"]
+                    if row["remote_path"] == remote_path), None)
+    if matched is None:
         raise ValueError(f"文件未登记为本批次的 Linux 产物：{remote_path}")
+    package, artifact = matched
     destination = safe_member(root / task_name, remote_path)
     LinuxTarget(task["connection"]).download(task["remote_plan"], {"size": artifact["size"], "path": remote_path}, destination)
     artifact["path"] = destination.relative_to(root).as_posix()
-    if artifact["path"] not in entry["artifacts"]:
-        entry["artifacts"].append(artifact["path"])
-    save_json(root / "run.json", summary)
     manifest = root / "manifest.json"
     if manifest.is_file():
         published = read_json(manifest)
-        for package in published["packages"]:
-            if package.get("remote", {}).get("plan") == task["remote_plan"]:
-                for row in package["packages"]:
+        if version := published.get("release_version"):
+            from .local_batch import publish_release_archive
+
+            publish_release_archive(root, package, artifact, version)
+        for product in published["packages"]:
+            if product.get("remote", {}).get("plan") == task["remote_plan"]:
+                for row in product["packages"]:
                     if row.get("remote_path") == remote_path:
-                        row["path"] = artifact["path"]
+                        row.update(artifact)
         save_json(manifest, published)
-    return destination
+    if artifact["path"] not in entry["artifacts"]:
+        entry["artifacts"].append(artifact["path"])
+    save_json(root / "run.json", summary)
+    return safe_member(root, artifact["path"])

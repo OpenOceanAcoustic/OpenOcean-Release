@@ -5,14 +5,16 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sys
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .docs import ROOT
 from .local_build import (PRODUCTS, listed_artifacts, read_json, release_doc_sources, release_docs_task, save_json)
 from .local_snapshot import source_stamp
 from .local_sources import git_candidates
-from .local_ssh import LinuxTarget, package_entry
+from .local_ssh import LinuxTarget, package_entry, safe_member
 from .local_targets import requests_for_target
+from .local_windows import fs_path
 
 
 def python_plans(document):
@@ -144,6 +146,35 @@ def package_source(task, publish=False):
         save_json(receipt, {"source": stamp, "sdk": task.get("sdk", "")})
 
 
+def publish_release_archive(root, package, row, release_version):
+    """Publish a native archive under the release label, preserving its build record."""
+    original = row.get("build_path") or row.get("path") or row.get("remote_path")
+    project, library_version = package.get("project"), package.get("library_version")
+    if not (original and project and library_version):
+        return
+    filename = PurePosixPath(original).name
+    prefix = f"{project}-{library_version}-"
+    if not filename.startswith(prefix) or not filename.endswith((".zip", ".tar.gz")):
+        return
+    name = f"{project}-{release_version}-{filename[len(prefix):]}"
+    if not row.get("path"):
+        row["release_name"] = name
+        return
+    target = f"publish/{package['host']}/{name}"
+    source = fs_path(safe_member(root, original))
+    destination = fs_path(safe_member(root, target))
+    if not source.is_file() or source.stat().st_size != row["size"]:
+        raise ValueError(f"分发源文件缺失或大小不符：{source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".archive-", dir=destination.parent) as folder:
+        staged = Path(folder) / name
+        shutil.copyfile(source, staged)
+        if staged.stat().st_size != row["size"]:
+            raise ValueError(f"分发文件大小不符：{name}")
+        staged.replace(destination)
+    row.update(path=target, build_path=original, release_name=name)
+
+
 def publish_batch(root, task, plan, result, run_command):
     statuses = {entry["name"]: entry for entry in result["tasks"]}
     packages = []
@@ -161,6 +192,16 @@ def publish_batch(root, task, plan, result, run_command):
                          if name != task["name"]], "documentation": {"status": "skipped"}}
     if version := task.get("release_version"):
         summary["release_version"] = version
+        published_paths = {}
+        for package in packages:
+            for row in package["packages"]:
+                original = row.get("path")
+                publish_release_archive(root, package, row, version)
+                if original and row["path"] != original:
+                    published_paths[Path(original).as_posix()] = row["path"]
+        for entry in statuses.values():
+            entry["artifacts"] = [published_paths.get(Path(path).as_posix(), path)
+                                  for path in entry["artifacts"]]
     save_json(manifest, summary)
     artifacts = [manifest.name]
     if not documents or (root / ".cancel").exists() or any(entry["status"] == "disconnected" for entry in statuses.values()):

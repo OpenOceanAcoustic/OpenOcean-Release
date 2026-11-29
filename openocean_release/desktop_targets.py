@@ -461,7 +461,7 @@ class TargetsPage(QWidget):
         self.release_version = LineEdit()
         self.release_version.setMaximumWidth(200)
         self.release_version.setPlaceholderText("可选，例如 3.1.0")
-        self.release_version.setToolTip("按版本归档整批产物。留空使用默认分发目录。")
+        self.release_version.setToolTip("按版本归档整批产物，并用分发号命名 SDK 压缩包。")
         saved_version = settings.get("release_version")
         if isinstance(saved_version, str):
             self.release_version.setText(saved_version)
