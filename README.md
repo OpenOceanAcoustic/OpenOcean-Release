@@ -38,6 +38,22 @@ plan = ReleasePlan().existing_release("2026.9.26.1").publish(True)
 
 提交的 Actions 参数只含 ref、产物选择、版本、发布文字及公开开关。`submit` 使用当前用户的 `gh` 登录；每次发布无需修改 YAML 或创建配置 commit。计划及发布文字会出现在工作流输入中，切勿把凭据写进去。
 
+## 本地桌面构建与分发
+
+OpenOcean Release 可以作为 Windows 独立桌面工具使用。它读取 Field 库提供的构建能力，组织编译、安装和组包。可在本机使用 UCRT64 或 MSVC，也可通过 SSH 使用 Linux 构建主机。各 Field 库负责自己的依赖和编译规则。
+
+从源码启动和打包时，使用 Windows x64 CPython 3.11 或更新版本的独立环境。
+
+```powershell
+python -m pip install ".[desktop-build]"
+python main.py gui
+python tools/package_desktop.py --output dist/desktop
+```
+
+解压便携 ZIP 后运行 `OpenOcean-Release.exe`。先选择构建主机并查询环境，再选择组件、模型与 Static／Shared，最后预览和执行。本地路径与选项保存在 EXE 同目录的 `config.json`。便携包内的 `server-source/` 可供 Linux 主机使用，Linux 仍需自己的 Python 与相应的构建工具。
+
+服务器预览、封存和公开发布继续使用本页原有命令。
+
 ## 找到构建结果
 
 预览工作流接受开发分支，不创建 tag、不公开发布，也不上传 Actions artifact。运行摘要打印每个文件的**服务器绝对路径和 SHA256**。预览默认位于 `/mnt/repo/ci/previews/<Actions-run-id>/<release-id>/assets/`，超过 7 天的预览目录由下一次预览清理。文件仍需现有服务器权限获取。

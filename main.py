@@ -10,13 +10,36 @@ import shutil
 import subprocess
 import sys
 
-from openocean_release.config import ConfigurationError
-from openocean_release.plan import ROOT, config_for_request, load_local
-from openocean_release.request_runner import run_request
-
-
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "--desktop-worker":
+        from openocean_release.local_runner import run_worker
+        return run_worker(Path(args[1]))
+    if args[:1] == ["local"]:
+        from openocean_release.local_cli import main as local_main
+        return local_main(args[1:])
+    if args == ["gui"]:
+        try:
+            from openocean_release.desktop import show
+        except ModuleNotFoundError as error:
+            if error.name != "PySide6":
+                raise
+            print("openocean-release gui: install the optional PySide6 dependencies with pip install '.[gui]'.",
+                  file=sys.stderr)
+            return 2
+        return show()
+    if args[:1] == ["docs"]:
+        from openocean_release.docs import main as docs_main
+        try:
+            return docs_main(args[1:])
+        except (RuntimeError, OSError, ValueError) as error:
+            print(f"openocean-release docs: {error}", file=sys.stderr)
+            return 2
+
+    from openocean_release.config import ConfigurationError
+    from openocean_release.plan import ROOT, config_for_request, load_local
+    from openocean_release.request_runner import run_request
+
     try:
         if not args or args in (["-h"], ["--help"]):
             print("OpenOcean Release\n"
@@ -24,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
                   "  python3 main.py plan              show choices without server config\n"
                   "  python3 main.py submit preview    build a private server preview\n"
                   "  python3 main.py submit release    seal; publish only if publish(True)\n"
+                  "  python3 main.py docs              build an offline manual locally\n"
+                  "  python3 main.py local --help      plan and build on Windows or Linux\n"
+                  "  python3 main.py gui               open the local Windows release desktop\n"
                   "Edit release.local.py in your IDE. See README.md for credentials and paths.")
             return 0
         if args == ["init"]:
