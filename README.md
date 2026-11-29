@@ -54,7 +54,9 @@ python tools/package_desktop.py --output dist/desktop
 
 在「Linux 主机」的连接方式中选择「本机 WSL」和发行版，Release 使用 `wsl.exe` 调用同一套 Linux 构建、日志和产物流程。填写发行版中的 Linux 路径，也可以把 `server-source/` 和模型源码上传到该发行版的工作目录。
 
-RAM／RAMGeo 选择 CUDA 时，Release 调用 PE `main` 中的 `tools/cuda/sdk.cmake` 查找 NVIDIA CUDA Toolkit 或版本匹配的头文件、NVRTC 与 builtins。每个目标在自己的文件系统内探测。可通过界面的 CUDA 开发目录或 `--cuda-root` 覆盖路径。原生 CUDA 构建通过 NVRTC 生成 PTX，Python 绑定依所选产物启用。
+所有 Field 库使用相同的构建流程。Release 从各库的能力声明读取可用模型和执行后端，按目标主机查询环境，再按所选组件调用本库构建入口。选择 CUDA 时，Release 调用该库的 `tools/cuda/sdk.cmake`，让模型库按自身构建规则验证 Toolkit。可通过界面的 CUDA 开发目录或 `--cuda-root` 覆盖路径。当前 RAM 和 RAMGeo 提供 CUDA，使用 NVRTC 从源码生成 PTX，Python 绑定依所选产物启用。
+
+Field 库新增 CUDA 后端时，在 `cmake/query.cmake` 的 `capabilities` 中公开 `cuda_models`，存在 `asset.json` 时同步后端声明，并提供 `tools/cuda/sdk.cmake`。该脚本接收 `OO_CUDA_ROOT` 指定目录或 `OO_CUDA_SEARCH` 补充候选。指定目录时输出一个 JSON 对象，自动发现时输出数组。每个条目包含 `root` 和 `version`。`build.sh --cuda-root` 和 Release 使用同一探测入口。现有 Field 库补齐 CUDA 实现和此接口后，即可沿用 UCRT64、MSVC、SSH 和 WSL 的构建流程。
 
 服务器预览、封存和公开发布继续使用本页原有命令。
 

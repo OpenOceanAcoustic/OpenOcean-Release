@@ -9,7 +9,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from .local_build import (HOST, HOST_MSVC, Msvc, BuildRequest, PRODUCTS, application_argv, build_cmake, csv,
+from .local_build import (HOST, HOST_MSVC, Msvc, BuildRequest, PRODUCTS, application_argv, build_cmake, capabilities, csv,
                           detect_msys, distribution_plan, profile_paths, read_json)
 from .local_cuda import resolve_cuda
 from .local_msvc import installations
@@ -91,7 +91,11 @@ def make_request(args, source, toolchain, work):
     cuda = args.device == "cuda" or bool(args.cuda_root)
     root = path(args.cuda_root)
     if cuda and not args.package_only:
-        root = Path(resolve_cuda(source, work, build_cmake(toolchain), root)["root"])
+        cmake = build_cmake(toolchain)
+        gpu_models = set(csv(capabilities(cmake, source).get("cuda_models", "")))
+        if not gpu_models or ("all" not in models and not gpu_models.intersection(models)):
+            raise ValueError(f"所选模型未声明 CUDA 后端：{', '.join(models)}")
+        root = Path(resolve_cuda(source, work, cmake, root)["root"])
     if isinstance(toolchain, Msvc):
         work /= "msvc"
     build, prefix = profile_paths(work, args.product, components, models, cuda, args.config)
@@ -145,7 +149,10 @@ def main(argv=None):
     cuda = commands.add_parser("prepare-cuda", help="Install the CUDA development components into Release's private directory.")
     cuda.add_argument("--workspace", type=Path, default=Path.cwd())
     cuda.add_argument("--work", type=Path, default=Path.cwd() / ".release-work")
-    cuda.add_argument("--source-dir", type=Path, help="Override the PE source directory.")
+    cuda.add_argument("--source-dir", type=Path, help="Select the source directory of a CUDA-capable product.")
+    cuda.add_argument("--toolchain", choices=("ucrt64", "msvc", "linux"))
+    cuda.add_argument("--msys", type=Path)
+    cuda.add_argument("--visual-studio", type=Path)
     server = commands.add_parser("server", help=argparse.SUPPRESS)
     server.add_argument("operation", choices=("inspect", "prepare", "start", "status", "download", "cancel",
                                                "python-plan", "python-install", "cuda-install"))
@@ -175,9 +182,7 @@ def main(argv=None):
         if args.action == "prepare-cuda":
             from .local_targets import prepare_target_cuda
 
-            document = dict(workspace=str(args.workspace), work=str(args.work),
-                            sources={"pe": str(args.source_dir)} if args.source_dir else {})
-            print(json.dumps(prepare_target_cuda(document), ensure_ascii=True), flush=True)
+            print(json.dumps(prepare_target_cuda(vars(args), args.source_dir), ensure_ascii=True), flush=True)
             return 0
         if args.action == "inspect":
             from .local_targets import inspect_target

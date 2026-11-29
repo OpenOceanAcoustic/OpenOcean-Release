@@ -173,7 +173,7 @@ class TargetPane(QWidget):
             elif key not in settings and (target == "ucrt64" or target == "msvc" and key in defaults):
                 value = page.owner.stored(key, defaults.get(key))
             self.options[key] = combo(details, label, value)
-        self.cuda_prepare = action("准备 CUDA 开发依赖", enabled=False)
+        self.cuda_prepare = action(f"准备 CUDA {CUDA_VERSION} 开发组件", enabled=False)
         self.cuda_prepare.clicked.connect(lambda: self.page.prepare_cuda(self))
         details.addRow("", self.cuda_prepare)
         for control in self.options.values():
@@ -296,9 +296,8 @@ class TargetPane(QWidget):
         missing = [PRODUCTS[role] for role, row in report["roles"].items() if row["status"] != "ready"]
         label = "  /  ".join(str(tools[key]["version"]) for key in ("cmake", "ninja") if key in tools)
         gpu = report.get("cuda_runtime") or "未检测到设备"
-        sdk = report.get("cuda_selected")
-        cuda = (f"CUDA 可编译 · {sdk['version']} · {sdk['root']}" if sdk and not report.get("cuda_error")
-                else report.get("cuda_error") or "准备 PE 源码后可检查 CUDA")
+        cuda = ("\n".join(f"CUDA Toolkit · {sdk['version']} · {sdk['root']}" for sdk in report.get("cuda", ()))
+                or report.get("cuda_error") or "读取声明 CUDA 能力的源码后可检查 Toolkit")
         machine = report.get("machine", {})
         message = ["  ".join(filter(None, (machine.get("hostname"), report.get("host")))),
                    "源码工作区  " + str(workspace), "构建目录  " + str(report.get("work", "")),
@@ -497,9 +496,8 @@ class TargetsPage(QWidget):
         self.upload_button.setEnabled("linux" in enabled and self.owner.kind.currentRouteKey() != "package-only")
         for key, pane in self.panes.items():
             report = pane.report or {}
-            pe = report.get("roles", {}).get("pe", {})
             pane.cuda_prepare.setEnabled(key in enabled and self.owner.kind.currentRouteKey() != "package-only"
-                                         and pe.get("status") == "ready" and not report.get("cuda_selected")
+                                         and report.get("cuda_can_prepare", False)
                                          and not pane.options["cuda"].currentText().strip())
         for index, key in enumerate(TARGETS):
             self.tabs.setTabEnabled(index, key in enabled and bool(self.panes[key].report))
@@ -668,7 +666,7 @@ class TargetsPage(QWidget):
                         errors = row.get("errors", {})
                         for name in ("common", "native", "cuda", "core"):
                             reason = errors.get(name)
-                            if reason and (name != "cuda" or row["asset"]["backends"]["gpu"]):
+                            if reason:
                                 self.owner.activity("选项受限", f"{label} · {PRODUCTS[role]}  {reason}")
                     result[key] = build, connection, info, machine, ""
                 except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

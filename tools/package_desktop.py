@@ -82,7 +82,7 @@ def main():
             "路径：展开当前主机的「显示路径与依赖」。\n"
             "仅打包：自动匹配已有 dist-record.json，找到多个时可从下拉列表选择。\n"
             "FieldCore SDK：选择接入组件时自动从 Core 源码构建。\n"
-            "CUDA：按目标主机检测 Toolkit。PE 原生 CUDA 构建使用 NVRTC，Python 绑定按需开启。\n"
+            "CUDA：按模型库声明的能力和目标主机的 Toolkit 开启。Python 绑定按所选产物启用。\n"
             "文档：附带 API 文档只需 Python 和 Toolbox 源码。完整网站另外使用 Doxygen。\n"
             "图件：可选包含 manifest.json 的 figures 目录。\n"
             "配置自动保存到 OpenOcean-Release.exe 同目录的 config.json。\n"
