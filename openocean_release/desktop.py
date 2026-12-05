@@ -1139,8 +1139,8 @@ class ReleaseWindow(QWidget):
                 for file in package["packages"]:
                     if "path" not in file:
                         path = file["remote_path"]
-                        item = QListWidgetItem(FluentIcon.DOWNLOAD.icon(),
-                                               f"{package['remote']['alias']} · {PurePosixPath(path).name}")
+                        name = file.get("release_name") or PurePosixPath(path).name
+                        item = QListWidgetItem(FluentIcon.DOWNLOAD.icon(), f"{package['remote']['alias']} · {name}")
                         item.setToolTip(path)
                         item.setData(Qt.ItemDataRole.UserRole + 1, (task["name"], file["remote_path"]))
                         self.artifacts.addItem(item)

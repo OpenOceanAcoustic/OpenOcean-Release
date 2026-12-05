@@ -40,6 +40,8 @@ plan = ReleasePlan().existing_release("2026.9.26.1").publish(True)
 
 ## 本地桌面构建与分发
 
+填写分发版本号后，Release 在批次的 `publish/<平台>/` 下发布带分发号的 SDK 压缩包。分发清单同时记录库版本、原构建路径和对外路径。转交文件时使用清单里的对外路径。单库构建继续按库版本命名；Python wheel 和 npm 压缩包使用各自的包名。Release 直接复用已登记的压缩包内容，含稍后从 Linux 主机下载的产物。
+
 OpenOcean Release 可以作为 Windows 独立桌面工具使用。它读取 Field 库提供的构建能力，组织编译、安装和组包。可在本机使用 UCRT64 或 MSVC，Linux 构建主机支持 SSH 和本机 WSL。各 Field 库负责自己的依赖和编译规则。
 
 从源码启动和打包时，使用 Windows x64 CPython 3.11 或更新版本的独立环境。
