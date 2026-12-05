@@ -11,7 +11,7 @@ from .docs import ROOT
 from .local_build import (PRODUCTS, listed_artifacts, read_json, release_doc_sources, release_docs_task, save_json)
 from .local_snapshot import source_stamp
 from .local_sources import git_candidates
-from .local_ssh import SshTarget, package_entry
+from .local_ssh import LinuxTarget, package_entry
 from .local_targets import requests_for_target
 
 
@@ -23,7 +23,7 @@ def python_plans(document):
         build = target["build"]
         if not build.get("package_only") and python_selected(build):
             connection = target.get("connection")
-            plan = (SshTarget(connection).call("python-plan", document=build, timeout=180)
+            plan = (LinuxTarget(connection).call("python-plan", document=build, timeout=180)
                     if connection else target_plan(build))
             if connection and plan["status"] == "install" and plan.get("pip_index") != PYPI_INDEX:
                 raise ValueError("SSH 主机的 Release 使用旧版 Python 安装流程，请上传配套的 Release 后重试。")
@@ -48,7 +48,7 @@ def apply_python_plans(document, plans, *, install=False, activity=None):
             if activity:
                 activity("Python 环境", f"{key} · 准备 {plan['destination']}")
             details = {"build": build, "plan": plan}
-            result = (SshTarget(connection).call("python-install", document=details, timeout=3600)
+            result = (LinuxTarget(connection).call("python-install", document=details, timeout=3600)
                       if connection else install_environment(build, plan))
             python = result["python"]
             if activity:
@@ -62,7 +62,7 @@ def apply_python_plans(document, plans, *, install=False, activity=None):
 def upload_sources(connection, document, local_sources, roles, *, upload_release=False):
     if document.get("package_only"):
         raise ValueError("仅打包使用服务器现有源码与登记产物。")
-    target = SshTarget(connection)
+    target = LinuxTarget(connection)
     work = PurePosixPath(document["work"])
     if not work.is_absolute():
         raise ValueError("服务器工作目录需要绝对路径。")
@@ -74,7 +74,7 @@ def upload_sources(connection, document, local_sources, roles, *, upload_release
         destination = stage / "OpenOcean-Release"
         target.upload(release_root, str(destination), "main.py")
         connection = {**connection, "release": str(destination)}
-        target = SshTarget(connection)
+        target = LinuxTarget(connection)
     overrides = document.get("sources", {}).copy()
     for role in roles:
         source = Path(local_sources[role])
@@ -106,7 +106,7 @@ def prepare_batch(document):
         name = f"target-{target}"
         if target == "linux" and selected.get("connection"):
             connection = selected["connection"]
-            server = SshTarget(connection)
+            server = LinuxTarget(connection)
             remote_root = PurePosixPath(selection["work"])
             if not remote_root.is_absolute():
                 raise ValueError("服务器工作目录需要绝对路径。")

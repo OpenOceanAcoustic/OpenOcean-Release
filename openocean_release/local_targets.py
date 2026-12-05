@@ -1,4 +1,4 @@
-"""Target-side inspection and planning shared by Windows and SSH."""
+"""Target-side inspection and planning shared by Windows, SSH and WSL."""
 
 from argparse import Namespace
 from dataclasses import replace
@@ -10,9 +10,9 @@ import subprocess
 import sys
 
 from .local_assets import read_asset
-from .local_build import (HOST, HOST_MSVC, Msvc, PRODUCTS, build_cmake,
+from .local_build import (HOST, HOST_MSVC, Msvc, PRODUCTS, build_cmake, capabilities, csv,
                           local_plan, matlab_candidates, msvc_python_candidates, probe, python_candidates)
-from .local_cuda import prepare_cuda, resolve_cuda, verify_nvrtc
+from .local_cuda import SDK_PROBE, cuda_candidates, prepare_cuda
 from .local_environment import dependency_candidates, product_environment, recorded_builds
 from .local_msvc import tools as msvc_tools
 from .local_snapshot import source_stamp
@@ -30,12 +30,22 @@ def target_work(document, toolchain):
     return work / "msvc" if isinstance(toolchain, Msvc) else work
 
 
-def prepare_target_cuda(document):
-    _, sources = ready_sources(document)
-    pe = sources["pe"]
-    if pe.status != "ready":
-        raise ValueError("请先准备 OpenOcean-Field-PE 源码，再准备 CUDA 开发依赖。")
-    return prepare_cuda(pe.path, Path(document["work"]).expanduser().resolve())
+def prepare_target_cuda(document, source=None):
+    from .local_cli import select_toolchain
+
+    toolchain = select_toolchain(document.get("toolchain"), document.get("msys"), document.get("visual_studio"))
+    cmake = build_cmake(toolchain)
+    if source is None:
+        _, sources = ready_sources(document)
+        ready = [item.path for item in sources.values() if item.status == "ready" and (item.path / SDK_PROBE).is_file()]
+    else:
+        ready = [Path(source).expanduser().resolve()]
+        if not (ready[0] / SDK_PROBE).is_file():
+            raise ValueError(f"CUDA 构建缺少 Toolkit 探测入口：{ready[0] / SDK_PROBE}")
+    supported = [path for path in ready if csv(capabilities(cmake, path).get("cuda_models", ""))]
+    if not supported:
+        raise ValueError("请提供声明了 CUDA 模型和 Toolkit 探测入口的源码库。")
+    return prepare_cuda(supported, target_work(document, toolchain), cmake)
 
 
 def inspect_target(document):
@@ -58,8 +68,10 @@ def inspect_target(document):
         candidates["matlab"] = matlab_candidates()
     else:
         candidates["python"] = [Path(sys.executable)]
-    tool_versions, reports, notes, cuda = {}, {}, [], []
-    cuda_selected, cuda_error = None, ""
+    tool_versions, reports, notes = {}, {}, []
+    cuda, cuda_errors = {}, []
+    cuda_can_prepare = False
+    cuda_override = options.get("cuda")
     binaries = {name: shutil.which(name) for name in ("git", "ninja", "bash", "gcc", "g++")}
     if toolchain and not isinstance(toolchain, Msvc):
         binaries.update({name: str(toolchain / "ucrt64/bin" / (name + ".exe")) for name in ("gcc", "g++", "ninja")})
@@ -87,21 +99,6 @@ def inspect_target(document):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         cmake = None
         notes.append(str(error))
-    pe = sources["pe"]
-    if pe.status == "ready":
-        python = options.get("python")
-        if not python and len(candidates["python"]) == 1:
-            python = candidates["python"][0]
-        python = Path(python) if python else None
-        try:
-            root = options.get("cuda")
-            cuda_selected = resolve_cuda(pe.path, work, root, python)
-            cuda = [cuda_selected]
-            verify_nvrtc(cuda_selected, python)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            cuda_error = str(error)
-            notes.append(cuda_error)
-    candidates["cuda"] = [row["root"] for row in cuda]
     for role, item in sources.items():
         status = {"path": str(item.path), "status": item.status}
         reports[role] = status
@@ -111,16 +108,26 @@ def inspect_target(document):
             asset = read_asset(item.path, role, cmake)
             status["asset"] = asset
             paths = {}
-            for key in ("python", "deps", "sdk", "cuda", "node", "matlab"):
+            for key in ("python", "deps", "sdk", "node", "matlab"):
                 values = candidates.get(key, [])
                 explicit = options.get(key)
                 paths[key] = Path(explicit) if explicit else values[0] if len(values) == 1 else None
-            if role == "pe" and cuda_selected:
-                paths["cuda"] = Path(cuda_selected["root"])
+            paths["cuda"] = None
+            cuda_error = ""
+            if asset["backends"]["gpu"] and cmake:
+                try:
+                    toolkits = cuda_candidates(item.path, work, cmake, cuda_override)
+                    paths["cuda"] = Path(toolkits[0]["root"])
+                    for sdk in toolkits:
+                        cuda.setdefault(sdk["root"], sdk)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    cuda_error = str(error)
+                    cuda_errors.append(f"{PRODUCTS[role]}：{cuda_error}")
+                    cuda_can_prepare |= (item.path / SDK_PROBE).is_file()
             status["paths"] = paths
             can_supply = bool(paths["sdk"] or sources["core"].status == "ready")
             errors = product_environment(toolchain, cmake, asset, item.path, work, paths, can_supply)
-            if status["asset"]["backends"]["gpu"] and cuda_error:
+            if cuda_error:
                 errors["cuda"] = cuda_error
             if role == "core" and not paths["sdk"] and any(sources[k].status != "ready" for k in
                                                                ("pe", "normal_mode", "ray_mode", "wi", "couple")):
@@ -130,6 +137,7 @@ def inspect_target(document):
             status["errors"] = errors
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             status["errors"] = {"common": str(error)}
+    candidates["cuda"] = list(cuda)
     driver = ""
     if shutil.which("nvidia-smi"):
         try:
@@ -139,7 +147,8 @@ def inspect_target(document):
     records = {role: {str(folder): variants for folder, variants in builds.items()} for role, builds in records.items()}
     machine = dict(hostname=platform.node(), system=platform.system(), architecture=platform.machine())
     return dict(protocol=1, host=host, machine=machine, workspace=workspace, work=work, tools=tool_versions, candidates=candidates,
-                roles=reports, notes=notes, cuda=cuda, cuda_selected=cuda_selected, cuda_error=cuda_error,
+                roles=reports, notes=notes, cuda=list(cuda.values()), cuda_selected=next(iter(cuda.values()), None),
+                cuda_error="\n".join(cuda_errors) if not cuda else "", cuda_can_prepare=cuda_can_prepare,
                 cuda_runtime=driver, records=records)
 
 
