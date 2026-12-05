@@ -8,3 +8,4 @@ runner.local.yaml
 __pycache__/
 *.pyc
 release.local.py
+/config.json

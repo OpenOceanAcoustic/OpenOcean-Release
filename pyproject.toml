@@ -8,6 +8,10 @@ version = "1.0.0"
 requires-python = ">=3.10"
 dependencies = ["PyYAML==6.0.3"]
 
+[project.optional-dependencies]
+gui = ["PySide6>=6.6,<7", "PySide6-Fluent-Widgets>=1.11.3,<2"]
+desktop-build = ["PySide6>=6.6,<7", "PySide6-Fluent-Widgets>=1.11.3,<2", "PyInstaller>=6.12,<7"]
+
 [project.scripts]
 openocean-release = "openocean_release.cli:main"
 

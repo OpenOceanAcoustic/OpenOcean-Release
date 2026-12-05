@@ -6,7 +6,6 @@ import argparse
 import getpass
 import os
 from pathlib import Path
-import pwd
 import sys
 
 from .config import (
@@ -56,6 +55,8 @@ def _maybe_reexec_as_build_user(arguments: argparse.Namespace, runner: RunnerCon
     build_user = execution.get("build_user")
     if not execution.get("require_initial_sudo", False) or not isinstance(build_user, str):
         return
+    import pwd
+
     if pwd.getpwuid(os.geteuid()).pw_name == build_user:
         return
     preserve = [
@@ -110,7 +111,11 @@ def _print_plan(release: ReleaseConfig, runner: RunnerConfig) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    arguments = parser().parse_args(argv)
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["local"]:
+        from .local_cli import main as local_main
+        return local_main(args[1:])
+    arguments = parser().parse_args(args)
     try:
         runner = RunnerConfig.load(arguments.runner_config)
         if arguments.command == "publish":
