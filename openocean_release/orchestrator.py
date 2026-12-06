@@ -1406,6 +1406,9 @@ def publish_release(
         raise RuntimeError("manifest file set differs from the sealed asset directory")
     if manifest_names != set(expected_assets):
         raise RuntimeError("manifest asset set differs from the selected matrix")
+    from .docs import check_public_asset
+    for asset in assets:
+        check_public_asset(asset)
     checksum_entries: dict[str, str] = {}
     for line in checksums_path.read_text(encoding="utf-8").splitlines():
         parts = line.split("  ", 1)
