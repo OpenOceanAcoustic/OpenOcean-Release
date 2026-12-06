@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 
-from .local_build import (HOST, external_options, listed_artifacts, published_doc_product, read_json,
+from .local_build import (HOST, external_options, listed_artifacts, published_doc_products, read_json,
                           release_doc_sources, save_json)
 from .local_sources import checkout, source_identity
 from .local_windows import fs_path, package_stage, publish_packages
@@ -273,7 +273,7 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
                     if not task.get("package_only"):
                         package_source(task)
                     if release_docs:
-                        products = [published_doc_product(item) for item in accepted]
+                        products = [product for item in accepted for product in published_doc_products(item)]
                         repositories = {role: task["repositories"][role] for role in release_doc_sources(accepted)}
                         save_json(Path(task["scope"]), {"products": products, "repositories": repositories})
                     entry["exit_code"] = run_command(task, log, terminal)

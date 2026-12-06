@@ -16,16 +16,18 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QListWidgetItem,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import (CheckBox, ComboBox, FluentIcon, ListWidget, SegmentedWidget, SpinBox, SwitchButton,
+from qfluentwidgets import (CheckBox, ComboBox, FluentIcon, SegmentedWidget, SpinBox, SwitchButton,
                             StrongBodyLabel, Theme, TitleLabel, TogglePushButton, setTheme, setThemeColor)
 
 from .desktop_widgets import NavigationRail, SHELL_STYLE, SettingsGroup, action, card
+from .desktop_distribution import ArtifactTable, OrganizePage, DATA
 from .docs import ROOT
 from .local_build import PRODUCTS, docs_task, profile_paths, python_candidates, read_json, save_json
 from .local_cli import execute_argv, execution_command, new_run
+from .local_distribution import expected_artifacts, load_artifacts, package_artifacts
 from .local_environment import matching_builds, records_in
 from .local_sources import find_sources, git_candidates, remote_branches, source_tasks
 from .local_runner import shell_command, write_plan
@@ -38,7 +40,8 @@ STATUS = {"waiting": "等待", "running": "执行中", "succeeded": "成功", "f
           "skipped": "跳过", "cancelled": "已取消", "disconnected": "主机连接中断"}
 ACTIVITIES = {"target-inspect": "主机查询", "target-upload": "源码上传", "target-cuda-install": "CUDA 依赖",
               "target-python-plan": "Python 依赖检查", "target-python-install": "Python 环境准备",
-              "target-plan": "生成构建计划", "target-fetch": "产物下载", "target-cancel": "取消远端任务"}
+              "target-plan": "生成构建计划", "target-fetch": "产物下载", "target-cancel": "取消远端任务",
+              "organize": "发版整理", "organize-fetch": "下载整理产物"}
 
 
 class PathPicker(QWidget):
@@ -162,14 +165,12 @@ class ProductOptions(QWidget):
         options = SettingsGroup("产物设置")
         layout.addWidget(options)
         self.include = CheckBox("加入本次分发")
-        options.add_row(PRODUCTS[role], self.include, FluentIcon.APPLICATION)
+        self.include.setParent(options)
+        self.include.hide()
         models = tuple(cap["models"]) or ("none",)
         row, self.models = buttons_row(models, models)
-        if models != ("none",):
-            options.add_row("模型", row, FluentIcon.LIBRARY)
-        else:
-            row.setParent(options)
-            row.hide()
+        row.setParent(options)
+        row.hide()
         row, self.components = buttons_row(key for key in cap["components"] if key not in {"python", "matlab", "wasm"})
         if self.components:
             options.add_row("原生组件", row, FluentIcon.CODE)
@@ -422,6 +423,8 @@ class ReleaseWindow(QWidget):
         self.make_build_settings()
         self.make_docs(workspace, figures, output, doc_python, doxygen)
         self.make_results()
+        self.organize_page = OrganizePage(self)
+        self.pages.addWidget(self.organize_page)
         from .desktop_targets import TargetsPage
         self.targets_page = TargetsPage(self, self.preferences.get("targets", {}))
         self.pages.insertWidget(0, self.targets_page)
@@ -451,6 +454,7 @@ class ReleaseWindow(QWidget):
     def configure_navigation(self):
         self.destinations = {
             "build": ("构建与打包", FluentIcon.DEVELOPER_TOOLS, self.targets_page),
+            "organize": ("发版整理", FluentIcon.FOLDER, self.organize_page),
             "docs": ("离线文档", FluentIcon.DOCUMENT, self.docs_page),
             "results": ("任务中心", FluentIcon.COMMAND_PROMPT, self.results_page),
         }
@@ -502,10 +506,14 @@ class ReleaseWindow(QWidget):
         elif key == "docs":
             self.section_nav.show_routes("文档流程", ("docs-input", "preview", "activity"))
             self.section_nav.select("docs-input")
+        elif key == "organize":
+            self.section_nav.hide()
         else:
             routes = ("preview", "terminal", "artifacts", "activity")
             self.section_nav.show_routes("任务视图", routes)
             self.section_nav.select(routes[self.result_sections.currentIndex()])
+        if key != "organize":
+            self.section_nav.show()
         self.section_nav.buttons["products"].setEnabled(self.targets_page.next_button.isEnabled())
 
     def refresh_build_summary(self):
@@ -551,7 +559,7 @@ class ReleaseWindow(QWidget):
                 saved = read_json(path)
                 if not isinstance(saved, dict) or saved.get("version") != 1:
                     raise ValueError("不支持的配置格式。")
-                return {key: saved[key] for key in ("paths", "build", "products", "refs", "targets")
+                return {key: saved[key] for key in ("paths", "build", "products", "refs", "targets", "organize")
                         if isinstance(saved.get(key), dict)}
             except FileNotFoundError:
                 continue
@@ -574,6 +582,7 @@ class ReleaseWindow(QWidget):
             "products": self.product_preferences,
             "refs": {role: field.reference() for role, field in self.source_refs.items()},
             "targets": self.targets_page.preferences(),
+            "organize": self.organize_page.preferences(),
         }
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -741,6 +750,8 @@ class ReleaseWindow(QWidget):
         layout.addWidget(self.result_sections, 1)
         preview, preview_layout = card("执行预览")
         self.result_sections.addWidget(preview)
+        self.expected_table = ArtifactTable()
+        preview_layout.addWidget(self.expected_table, 2)
         self.plan_view = QPlainTextEdit()
         self.plan_view.setObjectName("planView")
         self.plan_view.setReadOnly(True)
@@ -777,10 +788,8 @@ class ReleaseWindow(QWidget):
 
         artifacts, artifacts_layout = card("分发产物")
         self.result_sections.addWidget(artifacts)
-        self.artifacts = ListWidget()
-        self.artifacts.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.artifacts.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.artifacts.itemActivated.connect(lambda item: self.open_path(item.data(Qt.ItemDataRole.UserRole)))
+        self.artifacts = ArtifactTable()
+        self.artifacts.tree.itemActivated.connect(lambda *_: self.open_selected_artifact())
         artifacts_layout.addWidget(self.artifacts, 1)
         artifacts_actions = QHBoxLayout()
         self.fetch = action("下载所选 Linux 包", enabled=False)
@@ -789,12 +798,16 @@ class ReleaseWindow(QWidget):
         self.open_folder.clicked.connect(lambda: self.open_path(self.run_root))
         self.open_artifact = action("打开所选产物", enabled=False)
         self.open_artifact.clicked.connect(self.open_selected_artifact)
+        self.organize_artifacts = action("加入发版整理", enabled=False)
+        self.organize_artifacts.clicked.connect(self.organize_batch)
         artifacts_actions.addWidget(self.open_folder)
         artifacts_actions.addWidget(self.open_artifact)
         artifacts_actions.addWidget(self.fetch)
+        artifacts_actions.addWidget(self.organize_artifacts)
         artifacts_actions.addStretch()
         artifacts_layout.addLayout(artifacts_actions)
-        self.artifacts.currentItemChanged.connect(self.fetch_selection)
+        self.artifacts.tree.currentItemChanged.connect(self.fetch_selection)
+        self.artifact_manifests = []
 
         activity, activity_layout = card("过程日志")
         self.result_sections.addWidget(activity)
@@ -811,7 +824,7 @@ class ReleaseWindow(QWidget):
 
     def background(self, action, operation):
         if getattr(self, "querying", False) or self.process.state() != QProcess.ProcessState.NotRunning:
-            return
+            return False
         self.querying = True
         self.activity(ACTIVITIES.get(action, "操作"), "开始")
         self.message.setText("正在检查所选配置…")
@@ -823,11 +836,26 @@ class ReleaseWindow(QWidget):
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 self.completed.emit(action, None, str(error))
         QThreadPool.globalInstance().start(work)
+        return True
 
     def background_done(self, action, data, error):
         self.querying = False
         self.activity(ACTIVITIES.get(action, "操作"), error or "完成")
-        if error:
+        if action == "organize":
+            if error:
+                self.organize_page.note.setText(error)
+                self.message.setText(error)
+            else:
+                self.organize_page.finished(*data)
+                self.message.setText("发版整理完成。")
+            self.start.setEnabled(self.plan is not None)
+            self.copy_command.setEnabled(self.plan is not None)
+        elif action == "organize-fetch":
+            if error:
+                self.organize_page.note.setText(error)
+            else:
+                self.organize_page.import_sources(self.organize_page.sources)
+        elif error:
             self.alert(error)
             self.start.setEnabled(self.plan is not None)
             self.copy_command.setEnabled(self.plan is not None)
@@ -847,6 +875,8 @@ class ReleaseWindow(QWidget):
         elif action == "target-fetch":
             self.refresh_results()
             self.message.setText(f"已下载 {data}")
+            if self.pages.currentWidget() is self.organize_page:
+                self.organize_batch()
         elif action == "target-cancel":
             self.message.setText("已发送远端取消请求。")
 
@@ -972,12 +1002,24 @@ class ReleaseWindow(QWidget):
         self.start.setEnabled(False)
         self.copy_command.setEnabled(False)
         self.plan_view.clear()
+        self.expected_table.clear()
         return True
 
     def set_plan(self, run, tasks):
         if self.process.state() != QProcess.ProcessState.NotRunning or getattr(self, "querying", False):
             return
         self.plan = run, tasks
+        self.expected_table.clear()
+        for task in tasks:
+            products = task["previews"] if task["kind"] == "ssh" else (task,)
+            for product in products:
+                if product["kind"] == "package":
+                    for entry in expected_artifacts(product):
+                        self.expected_table.add(entry, "待构建确认", status="预计")
+                elif product["kind"] in ("docs", "release-docs"):
+                    self.expected_table.add({"kind": "docs"}, "离线站点与 ZIP", status="预计")
+        self.expected_table.apply_filter()
+        self.expected_table.setVisible(self.expected_table.tree.topLevelItemCount() > 0)
         version = next((task.get("release_version") for task in tasks if task["kind"] == "batch-publish"), None)
         overview = f"输出目录  {run}\n终端命令  {execution_command(run / 'plan.json')}"
         summaries = [f"分发版本号  {version}\n{overview}" if version else overview]
@@ -1077,6 +1119,7 @@ class ReleaseWindow(QWidget):
         self.last_summary = None
         self.log.clear()
         self.artifacts.clear()
+        self.organize_artifacts.setEnabled(False)
         self.start.setEnabled(False)
         self.copy_command.setEnabled(False)
         self.cancel.setEnabled(True)
@@ -1120,54 +1163,87 @@ class ReleaseWindow(QWidget):
         old = {task["name"]: task for task in (self.last_summary or {}).get("tasks", ())}
         self.last_summary = result
         self.artifacts.clear()
+        self.artifact_manifests = []
+        tasks = read_json(self.run_root / "plan.json")["tasks"]
+        requested = {task["name"]: task for task in tasks}
         for task in result["tasks"]:
-            self.add_artifact_status(task["name"], task["status"])
             previous = old.get(task["name"], {})
+            status = STATUS[task["status"]]
             if task["status"] != previous.get("status") and task["status"] != "waiting":
-                self.activity("任务", f"{task['name']}  {STATUS[task['status']]}")
-            for path in task["artifacts"]:
-                item = QListWidgetItem(FluentIcon.DOCUMENT.icon(), Path(path).name)
-                item.setToolTip(path)
-                item.setData(Qt.ItemDataRole.UserRole, str(self.run_root / path))
-                self.artifacts.addItem(item)
-            prior_remote = {item["name"]: item["status"] for item in previous.get("remote_tasks", ())}
-            for remote in task.get("remote_tasks", ()):
-                self.add_artifact_status(remote["name"], remote["status"])
-                if remote["status"] != prior_remote.get(remote["name"]) and remote["status"] != "waiting":
-                    self.activity("远端任务", f"{remote['name']}  {STATUS[remote['status']]}")
-            for package in task.get("packages", ()):
-                for file in package["packages"]:
-                    if "path" not in file:
-                        path = file["remote_path"]
-                        name = file.get("release_name") or PurePosixPath(path).name
-                        item = QListWidgetItem(FluentIcon.DOWNLOAD.icon(), f"{package['remote']['alias']} · {name}")
-                        item.setToolTip(path)
-                        item.setData(Qt.ItemDataRole.UserRole + 1, (task["name"], file["remote_path"]))
-                        self.artifacts.addItem(item)
+                self.activity("任务", f"{task['name']}  {status}")
+            definition = requested[task["name"]]
+            kind = definition["kind"]
+            if kind == "package":
+                folder = Path(definition["output"])
+                manifests = list(folder.glob(f"{definition['host']}/*/manifest.json"))
+                if task["status"] == "succeeded" and len(manifests) == 1:
+                    try:
+                        files = load_artifacts(manifests)
+                        self.artifact_manifests.extend(manifests)
+                        for file in files:
+                            problem = file.problem()
+                            self.artifacts.add(file.data, file.original, file.size, problem or "完成",
+                                               payload={} if problem else {"path": str(file.source)})
+                    except (OSError, KeyError, TypeError, ValueError) as error:
+                        self.artifacts.add({}, task["name"], status=str(error))
+                else:
+                    for entry in expected_artifacts(definition):
+                        self.artifacts.add(entry, "未生成文件", status=status)
+            elif kind == "ssh":
+                for package in task.get("packages", ()):
+                    try:
+                        files = package_artifacts(self.run_root / "manifest.json", package, package["packages"], 1)
+                        for file in files:
+                            problem = file.problem()
+                            payload = ({"fetch": (task["name"], file.remote)} if not file.source else
+                                       {} if problem else {"path": str(file.source)})
+                            self.artifacts.add(file.data, file.original, file.size,
+                                               problem or "完成", payload=payload)
+                    except (OSError, KeyError, TypeError, ValueError) as error:
+                        self.artifacts.add({}, task["name"], status=str(error))
+                remote_statuses = {row["name"]: row["status"] for row in task.get("remote_tasks", ())}
+                actual = {row["task"] for row in task.get("packages", ())}
+                for step in definition["previews"]:
+                    if step["kind"] == "package" and step["name"] not in actual:
+                        for entry in expected_artifacts(step):
+                            self.artifacts.add(entry, "未生成文件",
+                                               status=STATUS.get(remote_statuses.get(step["name"]), status))
+            else:
+                for relative in task["artifacts"]:
+                    path = self.run_root / relative
+                    self.artifacts.add({"kind": "docs"} if kind in ("docs", "release-docs") else {},
+                                       relative, path.stat().st_size if path.is_file() else None, status,
+                                       payload={"path": str(path)} if path.is_file() else {})
+                if not task["artifacts"] and task["status"] in ("failed", "cancelled"):
+                    self.artifacts.add({}, task["name"], status=status)
+        batch = self.run_root / "manifest.json"
+        if batch.is_file():
+            self.artifact_manifests = [batch]
+        self.organize_artifacts.setEnabled(bool(self.artifact_manifests))
+        self.artifacts.apply_filter()
 
-    def add_artifact_status(self, name, status):
-        item = QListWidgetItem(f"{name} · {STATUS[status]}")
-        font = item.font()
-        font.setBold(True)
-        item.setFont(font)
-        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-        self.artifacts.addItem(item)
+    def organize_batch(self):
+        self.pages.setCurrentWidget(self.organize_page)
+        version = self.targets_page.release_version.text().strip()
+        if len(self.artifact_manifests) == 1:
+            version = read_json(self.artifact_manifests[0]).get("release_version") or version
+        self.organize_page.import_sources(self.artifact_manifests, version)
 
     def fetch_selection(self, current, _previous=None):
-        self.open_artifact.setEnabled(bool(current and current.data(Qt.ItemDataRole.UserRole)))
-        self.fetch.setEnabled(bool(current and current.data(Qt.ItemDataRole.UserRole + 1))
-                              and self.process.state() == QProcess.ProcessState.NotRunning)
+        payload = (current.data(0, DATA) or {}) if current else {}
+        self.open_artifact.setEnabled(bool(payload.get("path")))
+        self.fetch.setEnabled(bool(payload.get("fetch")) and self.process.state() == QProcess.ProcessState.NotRunning)
 
     def open_selected_artifact(self):
-        item = self.artifacts.currentItem()
+        item = self.artifacts.tree.currentItem()
         if item:
-            self.open_path(item.data(Qt.ItemDataRole.UserRole))
+            self.open_path((item.data(0, DATA) or {}).get("path"))
 
     def download_selected(self):
         from .local_ssh import fetch_package
 
-        item = self.artifacts.currentItem()
-        request = item.data(Qt.ItemDataRole.UserRole + 1) if item else None
+        item = self.artifacts.tree.currentItem()
+        request = (item.data(0, DATA) or {}).get("fetch") if item else None
         if request:
             plan = self.run_root / "plan.json"
             self.background("target-fetch", lambda: fetch_package(plan, *request))
@@ -1258,7 +1334,7 @@ class ReleaseWindow(QWidget):
         self.refresh_results()
         self.cancel.setEnabled(False)
         self.saved_batch.setEnabled(True)
-        self.fetch_selection(self.artifacts.currentItem())
+        self.fetch_selection(self.artifacts.tree.currentItem())
         disconnected = (self.last_summary or {}).get("status") == "disconnected"
         self.reconnect.setEnabled(disconnected)
         self.message.setText("主机连接中断，可通过原批次重新连接。" if disconnected else
@@ -1270,6 +1346,8 @@ class ReleaseWindow(QWidget):
             self.pages.setCurrentWidget(self.targets_page)
             self.targets_page.show_step(0)
             self.message.setText("克隆完成。请查询所选主机以读取新的源码。")
+        elif not disconnected and self.pages.currentWidget() is self.results_page:
+            self.show_results(2)
 
     def process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:

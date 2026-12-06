@@ -7,9 +7,9 @@ from pathlib import Path, PurePosixPath
 
 from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QListWidgetItem, QMessageBox, QPlainTextEdit,
-                               QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
-from qfluentwidgets import (CaptionLabel, CheckBox, ComboBox, FluentIcon, LineEdit, ListWidget, SpinBox,
+                               QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QSplitter,
+                               QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (CaptionLabel, CheckBox, ComboBox, FluentIcon, LineEdit, SpinBox,
                             TransparentPushButton, setCustomStyleSheet)
 
 from .desktop_widgets import SettingsGroup, action, card
@@ -187,14 +187,122 @@ class TargetPane(QWidget):
         host_layout.addWidget(environment_card)
         environment_layout.addWidget(self.summary)
         host_layout.addStretch()
-        self.case = ComboBox()
+        self.models = QTreeWidget()
+        self.models.setObjectName("modelTree")
+        self.models.setHeaderLabel("库与模型")
+        self.models.setMinimumWidth(156)
+        self.models.currentItemChanged.connect(self.focus_model)
+        self.models.itemChanged.connect(self.select_model)
         self.editors = QStackedWidget()
-        self.case.currentIndexChanged.connect(self.editors.setCurrentIndex)
-        toolbar.addStretch()
-        toolbar.addWidget(QLabel("产品"))
-        toolbar.addWidget(self.case, 1)
-        layout.addWidget(self.editors)
-        layout.addStretch()
+        self.model_context = QLabel()
+        detail = QWidget()
+        detail_layout = QVBoxLayout(detail)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_layout.addWidget(self.model_context)
+        detail_layout.addWidget(self.editors, 1)
+        split = QSplitter()
+        split.setChildrenCollapsible(False)
+        split.addWidget(self.models)
+        split.addWidget(detail)
+        split.setStretchFactor(1, 1)
+        split.setSizes((170, 590))
+        layout.addWidget(split, 1)
+        if target == "linux":
+            self.upload_review, review_layout = card("确认上传范围")
+            review_selection = QHBoxLayout()
+            review_layout.addLayout(review_selection)
+            self.upload_choices = QTreeWidget()
+            self.upload_choices.setHeaderLabel("本机源码")
+            self.upload_choices.setMaximumHeight(190)
+            review_selection.addWidget(self.upload_choices, 1)
+            upload_actions = QVBoxLayout()
+            review_selection.addLayout(upload_actions)
+            self.upload_release = CheckBox("上传配套的 Release")
+            self.upload_location = QLabel(wordWrap=True)
+            upload_actions.addWidget(self.upload_location)
+            upload_actions.addWidget(self.upload_release)
+            self.upload_confirm = action("上传所选源码", primary=True)
+            self.upload_confirm.clicked.connect(page.confirm_upload)
+            upload_actions.addWidget(self.upload_confirm)
+            cancel_upload = action("取消")
+            cancel_upload.clicked.connect(self.upload_review.hide)
+            upload_actions.addWidget(cancel_upload)
+            self.upload_review.hide()
+            host_layout.insertWidget(host_layout.count() - 1, self.upload_review)
+
+    def focus_model(self, current, _previous):
+        if current:
+            role, model = current.data(0, Qt.ItemDataRole.UserRole)
+            self.editors.setCurrentWidget(self.products[role])
+            self.model_context.setText(f"{PRODUCTS[role]} / {model}" if model else PRODUCTS[role])
+
+    def select_model(self, item, _column):
+        role, model = item.data(0, Qt.ItemDataRole.UserRole)
+        product = self.products[role]
+        enabled = item.checkState(0) == Qt.CheckState.Checked
+        controls = {box: enabled for box in product.models.values()} if not model else {product.models[model]: enabled}
+        if model and enabled and not product.include.isChecked():
+            controls.update({box: key == model for key, box in product.models.items()})
+        for control, checked in controls.items():
+            control.blockSignals(True)
+            control.setChecked(checked)
+            control.blockSignals(False)
+        product.include.blockSignals(True)
+        product.include.setChecked(any(box.isChecked() for box in product.models.values()))
+        product.include.blockSignals(False)
+        product.refresh_options()
+        self.page.selection_changed(self, role)
+
+    def sync_model_checks(self):
+        self.models.blockSignals(True)
+        for index in range(self.models.topLevelItemCount()):
+            parent = self.models.topLevelItem(index)
+            role, _ = parent.data(0, Qt.ItemDataRole.UserRole)
+            product = self.products[role]
+            included = product.include.isChecked()
+            complete = all(box.isChecked() for box in product.models.values())
+            parent.setCheckState(0, Qt.CheckState.Unchecked if not included else
+                                 Qt.CheckState.Checked if complete else Qt.CheckState.PartiallyChecked)
+            for child_index in range(parent.childCount()):
+                child = parent.child(child_index)
+                _, model = child.data(0, Qt.ItemDataRole.UserRole)
+                selected = included and product.models[model].isChecked()
+                child.setCheckState(0, Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
+        self.models.blockSignals(False)
+
+    def update_model_tree(self):
+        previous = self.models.currentItem()
+        focused = previous.data(0, Qt.ItemDataRole.UserRole) if previous else None
+        self.models.blockSignals(True)
+        self.models.clear()
+        active = None
+        for role, product in self.products.items():
+            parent = QTreeWidgetItem((PRODUCTS[role].removeprefix("OpenOcean-Field-"),))
+            parent.setData(0, Qt.ItemDataRole.UserRole, (role, ""))
+            self.models.addTopLevelItem(parent)
+            included = product.include.isChecked()
+            selected = [box.isChecked() for box in product.models.values()]
+            state = (Qt.CheckState.Unchecked if not included else
+                     Qt.CheckState.Checked if all(selected) else Qt.CheckState.PartiallyChecked)
+            parent.setCheckState(0, state)
+            if focused == (role, ""):
+                active = parent
+            for model, box in product.models.items():
+                if model == "none":
+                    continue
+                child = QTreeWidgetItem((box.text(),))
+                child.setData(0, Qt.ItemDataRole.UserRole, (role, model))
+                parent.addChild(child)
+                child.setCheckState(0, Qt.CheckState.Checked if included and box.isChecked() else Qt.CheckState.Unchecked)
+                if focused == (role, model):
+                    active = child
+            parent.setExpanded(True)
+        if active is None and self.models.topLevelItemCount():
+            active = self.models.topLevelItem(0)
+        if active:
+            self.models.setCurrentItem(active)
+            self.focus_model(active, None)
+        self.models.blockSignals(False)
 
     def show_summary(self, text):
         self.summary.setText(text)
@@ -249,7 +357,7 @@ class TargetPane(QWidget):
             self.saved.update({key: widget.preferences() for key, widget in self.products.items()})
         self.report = report
         self.query_status = "环境已查询"
-        self.case.clear()
+        self.models.blockSignals(True)
         while self.editors.count():
             previous = self.editors.widget(0)
             self.editors.removeWidget(previous)
@@ -288,8 +396,8 @@ class TargetPane(QWidget):
                 presets = {**presets, **self.page.common_products.get(role, {})}
             picker.restore_preferences(presets, lambda *_args, key=role: self.page.selection_changed(self, key))
             self.products[role] = picker
-            self.case.addItem(PRODUCTS[role])
             self.editors.addWidget(picker)
+        self.update_model_tree()
         self.refresh_modes()
         tools = report["tools"]
         workspace = report.get("workspace", "")
@@ -461,7 +569,7 @@ class TargetsPage(QWidget):
         self.release_version = LineEdit()
         self.release_version.setMaximumWidth(200)
         self.release_version.setPlaceholderText("可选，例如 3.1.0")
-        self.release_version.setToolTip("按版本归档整批产物，并用分发号命名 SDK 压缩包。")
+        self.release_version.setToolTip("按版本归档整批产物。留空使用默认分发目录。")
         saved_version = settings.get("release_version")
         if isinstance(saved_version, str):
             self.release_version.setText(saved_version)
@@ -751,13 +859,17 @@ class TargetsPage(QWidget):
                     controls.update({box: choice in values[name] for choice, box in getattr(picker, name).items()})
             for box, selected in controls.items():
                 box.blockSignals(True)
-                box.setChecked(selected and not box.isHidden())
+                box.setChecked(selected and (not box.isHidden() or box is picker.include))
                 box.blockSignals(False)
             picker.refresh_options()
+        pane.sync_model_checks()
         self.owner.schedule_save()
         self.refresh_summary()
 
     def selection_changed(self, pane, role):
+        pane.sync_model_checks()
+        if self.owner.plan and any(task["kind"] == "batch-publish" for task in self.owner.plan[1]):
+            self.owner.clear_preview()
         if pane.shared.isChecked() and role in pane.products:
             self.common_products[role] = {key: value for key, value in pane.products[role].preferences().items()
                                           if key not in ("build_dir", "prefix")}
@@ -769,6 +881,7 @@ class TargetsPage(QWidget):
 
     def upload(self):
         pane = self.panes["linux"]
+        pane.values()
         build, connection = self.configuration("linux")
         if build["package_only"]:
             self.owner.alert("仅打包使用服务器现有源码。")
@@ -788,44 +901,41 @@ class TargetsPage(QWidget):
             preferences = pane.saved.get(role, self.common_products.get(role, {}))
             if "fieldcore" in preferences.get("components", ()) and "core" in local and "core" not in roles:
                 roles.append("core")
-        dialog = QDialog(self)
-        dialog.setWindowTitle("准备远端源码")
-        dialog.resize(610, 360)
-        layout = QVBoxLayout(dialog)
-        destination = QLabel(f"{label}\n{build['work']}/snapshots/", wordWrap=True)
-        layout.addWidget(destination)
-        release = CheckBox("上传配套的 Release")
-        release.setChecked(pane.report is None)
-        layout.addWidget(release)
-        choices = ListWidget()
+        pane.upload_choices.clear()
         for role, path in local.items():
-            item = QListWidgetItem(f"{PRODUCTS[role]}  {path}")
-            item.setData(Qt.ItemDataRole.UserRole, role)
-            item.setCheckState(Qt.CheckState.Checked if role in roles else Qt.CheckState.Unchecked)
-            choices.addItem(item)
-        layout.addWidget(choices)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        layout.addWidget(buttons)
-        submit = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        submit.setText("上传所选源码")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+            item = QTreeWidgetItem((PRODUCTS[role],))
+            item.setData(0, Qt.ItemDataRole.UserRole, role)
+            item.setToolTip(0, str(path))
+            pane.upload_choices.addTopLevelItem(item)
+            item.setCheckState(0, Qt.CheckState.Checked if role in roles else Qt.CheckState.Unchecked)
+        pane.upload_release.setChecked(pane.report is None)
+        pane.upload_location.setText(f"{label}\n{build['work']}/snapshots/")
+        pane.upload_review.show()
+        self.host_group.button(2).setChecked(True)
+        self.host_pages.setCurrentIndex(2)
+        self.host_pages.currentWidget().ensureWidgetVisible(pane.upload_review)
 
-        def selected_sources():
-            return [choices.item(index).data(Qt.ItemDataRole.UserRole) for index in range(choices.count())
-                    if choices.item(index).checkState() == Qt.CheckState.Checked]
-
-        def update_button():
-            submit.setEnabled(release.isChecked() or bool(selected_sources()))
-
-        choices.itemChanged.connect(update_button)
-        release.toggled.connect(update_button)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        update_button()
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+    def confirm_upload(self):
+        pane = self.panes["linux"]
+        build, connection = self.configuration("linux")
+        if build["package_only"] or not all((connection["release"], build["work"], build["workspace"])):
+            pane.upload_location.setText("请核对当前构建模式和 Linux 源码路径。")
             return
-        roles = selected_sources()
-        upload_release = release.isChecked()
+        local = self.local_sources()
+        roles = [item.data(0, Qt.ItemDataRole.UserRole) for index in range(pane.upload_choices.topLevelItemCount())
+                 if (item := pane.upload_choices.topLevelItem(index)).checkState(0) == Qt.CheckState.Checked]
+        upload_release = pane.upload_release.isChecked()
+        if set(roles) - local.keys():
+            pane.upload_location.setText("本机源码路径已变更，请重新选择上传范围。")
+            return
+        if not roles and not upload_release:
+            pane.upload_location.setText("请选择要上传的源码。")
+            return
+        try:
+            label = endpoint(connection)[2]
+        except ValueError as error:
+            pane.upload_location.setText(str(error))
+            return
         labels = [PRODUCTS[role] for role in roles]
         if upload_release:
             labels.insert(0, "Release")
@@ -836,6 +946,7 @@ class TargetsPage(QWidget):
     def upload_done(self, result):
         connection, build = result
         pane = self.panes["linux"]
+        pane.upload_review.hide()
         pane.overrides = build["sources"]
         pane.options["release"].setEditText(connection["release"])
         self.enable["linux"].setChecked(True)

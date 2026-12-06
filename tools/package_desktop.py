@@ -85,6 +85,9 @@ def main():
             "CUDA：按模型库声明的能力和目标主机的 Toolkit 开启。Python 绑定按所选产物启用。\n"
             "文档：附带 API 文档只需 Python 和 Toolbox 源码。完整网站另外使用 Doxygen。\n"
             "图件：可选包含 manifest.json 的 figures 目录。\n"
+            "MATLAB 交付：在「发版整理」导入清单、勾选一个完整 .mltbx，再选择「MATLAB 交付」。\n"
+            "在「离线文档」设置文档 Python、含 Core 与 Toolbox 的源码工作区和可选图件目录。\n"
+            "若 Toolbox 使用单独工作树，在「本机源码与分支」指定它。请使用包含 MATLAB 专用文档生成器的 Toolbox 源码。\n"
             "配置自动保存到 OpenOcean-Release.exe 同目录的 config.json。\n"
             "预览后可开始执行，或复制终端命令。界面和终端使用同一执行入口。\n",
             encoding="utf-8-sig")

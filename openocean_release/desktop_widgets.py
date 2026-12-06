@@ -207,6 +207,17 @@ SHELL_STYLE = """
     }
     QTabWidget#targetTabs QTabBar::tab:selected { color: #105961; border-bottom-color: #146b76; }
     QTabWidget#targetTabs QTabBar::tab:disabled { color: #788890; }
+    QTreeWidget#modelTree, QTreeWidget#artifactTable {
+        background: #ffffff; alternate-background-color: #f2f5f6; color: #203943;
+        border: 1px solid #cadbdf; border-radius: 6px;
+    }
+    QTreeWidget#modelTree::item, QTreeWidget#artifactTable::item { min-height: 25px; }
+    QTreeWidget#modelTree::item:selected, QTreeWidget#artifactTable::item:selected {
+        background: #dcebee; color: #105961;
+    }
+    QTreeWidget#modelTree QHeaderView::section, QTreeWidget#artifactTable QHeaderView::section {
+        background: #e8eff2; color: #203943; padding: 5px; border: none;
+    }
     QPlainTextEdit#activityLog, QPlainTextEdit#terminalLog, QPlainTextEdit#planView {
         background: #132631; color: #e7f0f4; border: 1px solid #29424e; border-radius: 6px;
         padding: 6px; font-family: Consolas, "Microsoft YaHei UI";

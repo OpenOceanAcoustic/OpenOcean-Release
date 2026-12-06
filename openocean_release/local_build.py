@@ -696,6 +696,17 @@ def build_task(msys: Path | None, req: BuildRequest, run: Path, name: str, windo
                 package_docs=req.package_docs, package_only=req.package_only,
                 selection=dict(components=req.components, models=req.models, linkage=req.linkage, bundle=req.bundle),
                 command=build_command(msys, req, staging), env=UCRT_ENV if msys and not isinstance(msys, Msvc) else {})
+    if req.package:
+        sdk_views = []
+        for linkage in ("static", "shared"):
+            if linkage not in req.linkage:
+                continue
+            if req.package_only:
+                folder = req.build if flat_record(req) else req.build / linkage
+                if "sdk_c_files" not in read_json(folder / "dist-record.json"):
+                    continue
+            sdk_views.append(linkage)
+        task["selection"]["sdk_views"] = sdk_views
     if windows:
         task["build_lock"] = str(windows / ".lock")
     if staging != output:
@@ -780,6 +791,19 @@ def published_doc_product(task):
     return dict(role=task["role"], components=csv(published["requested"]), models=csv(published["models"]),
                 linkage=tuple(dict.fromkeys(build["linkage"] for build in selections if build["toolchain"] == "native")),
                 devices=tuple(dict.fromkeys(build["device"] for build in selections)), bundle=bundle)
+
+
+def published_doc_products(task):
+    from .local_distribution import artifact_products, describe_artifact
+    manifests = list(fs_path(Path(task["output"])).glob(f"{task.get('host', HOST)}/*/manifest.json"))
+    if len(manifests) != 1:
+        raise ValueError(f"{task['role']} 缺少唯一的分发清单：{task['output']}")
+    document = read_json(manifests[0])
+    rows = []
+    for item in document["packages"]:
+        rows.append({**describe_artifact(item["path"], {**document, "role": task["role"]}),
+                     **{key: value for key, value in item.items() if key not in ("path", "size")}})
+    return artifact_products(rows)
 
 
 def listed_artifacts(output: Path, host=HOST) -> list[Path]:
