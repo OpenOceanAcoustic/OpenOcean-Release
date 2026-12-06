@@ -155,13 +155,28 @@ def main(argv=None):
     cuda.add_argument("--visual-studio", type=Path)
     server = commands.add_parser("server", help=argparse.SUPPRESS)
     server.add_argument("operation", choices=("inspect", "prepare", "start", "status", "download", "cancel",
-                                               "python-plan", "python-install", "cuda-install"))
+                                               "python-plan", "python-install", "cuda-install", "verify-package"))
     server.add_argument("operands", nargs="*")
     batch = commands.add_parser("batch", help="Plan a distribution with one or more local, SSH or WSL targets.")
     batch.add_argument("configuration", type=Path)
     batch.add_argument("--execute", action="store_true")
     batch.add_argument("--install-python-deps", action="store_true",
                        help="Approve Python environment preparation for the selected targets.")
+    organize = commands.add_parser("organize", help="Preview or assemble a release from package manifests.")
+    organize.add_argument("--manifest", type=Path, action="append", required=True)
+    organize.add_argument("--version", required=True)
+    organize.add_argument("--output", type=Path, required=True)
+    organize.add_argument("--layout", choices=("separate", "bundle", "matlab"), default="separate")
+    organize.add_argument("--workspace", type=Path, help="Documentation source workspace for the MATLAB delivery.")
+    organize.add_argument("--toolbox-source", type=Path, help="Override the Toolbox source for the MATLAB delivery.")
+    organize.add_argument("--doc-python", type=Path, help="Interpreter for the MATLAB documentation generator.")
+    organize.add_argument("--figures-dir", type=Path, help="Local MATLAB results and figures for the manual.")
+    organize.add_argument("--include", action="append", help="Include a preview ID. Repeat for multiple entries.")
+    organize.add_argument("--docs", action="store_true", help="Generate one offline manual for the selected packages.")
+    organize.add_argument("--verify", choices=("selected", "all"), default="", help="Run the selected delivery checks.")
+    organize.add_argument("--special", action="append", default=[], help="Include an applicable model feature check.")
+    organize.add_argument("--validation-output", type=Path, help="Keep validation results here even if delivery is paused.")
+    organize.add_argument("--execute", action="store_true")
     fetch = commands.add_parser("fetch", help="Download a selected package from a completed SSH run.")
     fetch.add_argument("plan", type=Path)
     fetch.add_argument("task")
@@ -171,6 +186,34 @@ def main(argv=None):
     msvc.add_argument("output", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.action == "organize":
+            from .local_distribution import assemble_distribution, load_artifacts, plan_distribution
+
+            artifacts = load_artifacts(args.manifest)
+            selected = args.include if args.include is not None else [item.id for item in artifacts if not item.covers]
+            plan = plan_distribution(artifacts, selected, args.version, args.output, args.layout,
+                                     workspace=args.workspace, toolbox=args.toolbox_source,
+                                     doc_python=args.doc_python, figures=args.figures_dir, docs=args.docs,
+                                     validation=args.verify, specials=args.special, work=args.validation_output)
+            print(plan.destination)
+            included = {row.item.id for row in plan.entries}
+            for row in plan.entries:
+                print(f"{row.item.id}\t{row.status}\t{row.path}")
+            for item in artifacts:
+                if item.id not in included:
+                    print(f"{item.id}\t未选\t{item.original}")
+            if plan.generate_docs:
+                print("离线文档\t生成\tdocs/OpenOcean-Field-Toolbox-docs.zip")
+            if plan.validation:
+                from .local_validation import preview_delivery_validation
+                for task in preview_delivery_validation(plan, plan.entries):
+                    print(f"{task['id']}\t{task['status']}\t{task.get('reason', '')}")
+            if plan.archive_name:
+                print(plan.destination / plan.archive_name)
+            if args.execute:
+                assemble_distribution(plan)
+                print(plan.destination / "manifest.json")
+            return 0 if plan.ready else 2
         if args.action == "execute":
             return run_worker(args.plan, terminal=not args.quiet, server_worker=args.server_worker, resume=args.resume)
         if args.action == "server":

@@ -46,8 +46,9 @@ def package_stage(output, root=None):
     return (root or short_root()) / "p" / slot(os.path.normcase(str(output.resolve())))
 
 
-def publish_packages(stage, output, host):
-    from .local_build import listed_artifacts, read_json
+def publish_packages(stage, output, host, integration=()):
+    from .local_build import listed_artifacts, read_json, save_json
+    from .local_integration import integration_member
 
     manifests = list(stage.glob(f"{host}/*/manifest.json"))
     files = listed_artifacts(stage, host)
@@ -60,11 +61,24 @@ def publish_packages(stage, output, host):
     sizes = {manifest.parent / row["path"]: row["size"] for row in receipt["packages"]}
     if any(path not in sizes or path.stat().st_size != sizes[path] for path in files):
         raise ValueError(f"短路径打包的文件与清单不一致：{manifest}")
+    if integration:
+        missing = [choice for choice in integration if not any(
+            integration_member(row["path"], (choice,)) for row in receipt["packages"])]
+        if missing:
+            raise ValueError(f"未生成所选 Toolbox 集成产物：{', '.join(missing)}")
+        receipt["packages"] = [row for row in receipt["packages"] if integration_member(row["path"], integration)]
+        receipt["requested"] = "matlab" if any(mode.startswith("matlab") for mode in integration) else "python"
+        receipt["integration"] = list(integration)
+        files = [manifest.parent / row["path"] for row in receipt["packages"]]
     destination = fs_path(output)
     with tempfile.TemporaryDirectory(prefix=".publish-", dir=destination.parent) as folder:
         prepared = Path(folder) / "result"
-        for source in (*files, manifest):
+        for source in files:
             target = prepared / source.relative_to(stage)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        if integration:
+            save_json(prepared / manifest.relative_to(stage), receipt)
+        else:
+            shutil.copy2(manifest, prepared / manifest.relative_to(stage))
         prepared.rename(destination)

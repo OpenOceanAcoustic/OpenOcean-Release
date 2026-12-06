@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 
-from .local_build import (HOST, external_options, listed_artifacts, published_doc_product, read_json,
+from .local_build import (HOST, external_options, listed_artifacts, published_doc_products, read_json,
                           release_doc_sources, save_json)
 from .local_sources import checkout, source_identity
 from .local_windows import fs_path, package_stage, publish_packages
@@ -224,6 +224,8 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
                 description = "汇总成功产物"
                 if version := task.get("release_version"):
                     description += f" · 分发版本号 {version}"
+            elif task["kind"] == "sdk-stage":
+                description = "复用配套安装记录 " + "、".join(Path(path).stem for path in task["records"])
             else:
                 description = shell_command(task["command"])
             report(f"\n[{task['name']}] {description}")
@@ -239,8 +241,9 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
                 if staging:
                     if fs_path(output).exists():
                         raise ValueError(f"分发目录已存在：{output}")
-                    stage_root = Path(task["build_lock"]).parent.parent.parent
-                    if (not staging.is_absolute() or staging != package_stage(output, stage_root)
+                    expected = (package_stage(output, Path(task["build_lock"]).parent.parent.parent)
+                                if task.get("build_lock") else output.with_name(f".{output.name}-stage"))
+                    if (not staging.is_absolute() or staging != expected
                             or staging.resolve() != staging):
                         raise ValueError(f"无效的 Windows 打包暂存目录：{staging}")
                     fs_path(output.parent).mkdir(parents=True, exist_ok=True)
@@ -269,11 +272,20 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
                     entry.update(exit_code=0, status="succeeded")
                     save_json(summary, result)
                     continue
+                elif task["kind"] == "sdk-stage":
+                    from .local_integration import stage_dependencies
+
+                    prefix = Path(task["prefix"]).resolve()
+                    expected = Path(task["build_lock"]).resolve().parent / "s"
+                    if prefix.parent != expected or fs_path(prefix).exists():
+                        raise ValueError(f"集成 SDK 暂存目录无效或已存在：{prefix}")
+                    stage_dependencies(task["records"], prefix)
+                    entry["exit_code"] = 0
                 else:
                     if not task.get("package_only"):
                         package_source(task)
                     if release_docs:
-                        products = [published_doc_product(item) for item in accepted]
+                        products = [product for item in accepted for product in published_doc_products(item)]
                         repositories = {role: task["repositories"][role] for role in release_doc_sources(accepted)}
                         save_json(Path(task["scope"]), {"products": products, "repositories": repositories})
                     entry["exit_code"] = run_command(task, log, terminal)
@@ -282,7 +294,7 @@ def _run_worker(plan_file, terminal, server_worker, resume, plan):
                         if task.get("package_only") and task.get("build"):
                             entry["source_snapshot"] = task.get("source_snapshot")
                         if staging:
-                            publish_packages(staging, output, task["host"])
+                            publish_packages(staging, output, task["host"], task.get("integration", ()))
                             report(f"分发产物已发布到 {output}")
                             if staging.resolve() == staging:
                                 shutil.rmtree(staging, ignore_errors=True)

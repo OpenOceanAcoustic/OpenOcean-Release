@@ -154,6 +154,7 @@ def inspect_target(document):
 
 def target_requests(document):
     from .local_cli import make_request, select_toolchain
+    from .local_integration import toolbox_product
 
     toolchain = select_toolchain(document.get("toolchain"), document.get("msys"), document.get("visual_studio"))
     _, reports = ready_sources(document)
@@ -162,7 +163,12 @@ def target_requests(document):
     paths = document.get("paths", {})
     requests = []
     roles = set()
-    for entry in document["products"]:
+    entries = list(document["products"])
+    if document.get("integrations"):
+        overrides = document.get("integration_paths", {})
+        entries.append({**toolbox_product(document["integrations"]),
+                        "build": overrides.get("build_dir"), "prefix": overrides.get("prefix")})
+    for entry in entries:
         role = entry["role"]
         if role in roles:
             raise ValueError(f"同一目标中重复选择库：{role}")
@@ -186,10 +192,14 @@ def target_requests(document):
     return toolchain, requests, target_work(document, toolchain), sources
 
 
-def requests_for_target(document, run):
+def requests_for_target(document, run, integration_root=None):
     toolchain, requests, working, sources = target_requests(document)
-    tasks = local_plan(toolchain, requests, run, working, sources)
+    integration = document.get("integrations")
+    host = requests[0].host
+    platform = Path("windows") / ("msvc" if host == HOST_MSVC else "ucrt64") if host.startswith("windows") else Path("linux")
+    tasks = local_plan(toolchain, requests, run, working, sources, integrations=integration,
+                       integration_output=(integration_root or run / "integrations") / platform)
     for task in tasks:
-        if task["kind"] == "package":
+        if task["kind"] in ("package", "sdk") and task.get("build"):
             task["source_snapshot"] = source_stamp(Path(task["cwd"]))
     return tasks, sources

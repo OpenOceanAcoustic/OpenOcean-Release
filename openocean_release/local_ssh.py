@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from .local_build import external_options, read_json, save_json
+from .local_build import BUNDLE_MODELS, external_options, read_json, save_json
 
 
 TERMINAL = {"succeeded", "failed", "cancelled", "skipped"}
@@ -221,6 +221,7 @@ def safe_member(root, relative):
 
 def package_entry(root, task):
     from .local_build import published_doc_product
+    from .local_distribution import describe_artifact
     from .local_windows import fs_path
 
     output = Path(task["output"])
@@ -237,14 +238,24 @@ def package_entry(root, task):
         path = fs_path(safe_member(manifest.parent, row["path"]))
         if not path.is_file() or path.stat().st_size != row["size"]:
             raise ValueError(f"已登记产物缺失或大小不符：{path}")
-        files.append({"path": (output / path.relative_to(physical)).relative_to(root).as_posix(), "size": row["size"]})
-    versions = {row.get("version") for row in data["builds"]}
-    library_version = next(iter(versions)) if len(versions) == 1 else None
-    return dict(task=task["name"], role=task["role"], host=data["host"], scope=published_doc_product(task),
-                manifest=(output / manifest.relative_to(physical)).relative_to(root).as_posix(), packages=files,
-                documents=task.get("package_docs", False), package_only=task.get("package_only", False),
-                source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}),
-                project=data.get("project"), library_version=library_version)
+        metadata = describe_artifact(row["path"], {**data, "role": task["role"]})
+        metadata.update({key: row[key] for key in metadata if key in row})
+        files.append({**metadata, "path": (output / path.relative_to(physical)).relative_to(root).as_posix(),
+                      "size": row["size"]})
+    entry = dict(task=task["name"], role=task["role"], host=data["host"], scope=published_doc_product(task),
+                 manifest=(output / manifest.relative_to(physical)).relative_to(root).as_posix(), packages=files,
+                 documents=task.get("package_docs", False), package_only=task.get("package_only", False),
+                 source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}))
+    if integration := task.get("integration"):
+        sdk = Path(task["sdk"]) if task.get("sdk") else None
+        if sdk and (sdk / "shared/.openocean-build").is_dir():
+            sdk /= "shared"
+        inputs = ([read_json(sdk / ".openocean-build" / f"{role}.dist.json") for role in ("core", *BUNDLE_MODELS)]
+                  if sdk and task["selection"]["bundle"] else [])
+        entry["integration"] = integration
+        entry["inputs"] = [dict(role=row["role"], version=row["version"], revision=row["revision"],
+                                prefix=row["prefix"]) for row in inputs]
+    return entry
 
 
 def completed_packages(root, plan, summary):
@@ -345,6 +356,39 @@ def serve(action, args):
         return {"run": summary, "offset": offset + len(chunk), "log": base64.b64encode(chunk).decode("ascii"),
                 "more": log_path.is_file() and offset + len(chunk) < log_path.stat().st_size,
                 "packages": completed_packages(root, plan, summary) if summary["status"] in TERMINAL else []}
+    if action == "verify-package":
+        request = json.load(sys.stdin)
+        rows = {row["path"]: row for package in completed_packages(root, plan, summary) for row in package["packages"]}
+        recorded = rows.get(args[1])
+        if recorded is None or recorded["size"] != request["size"]:
+            raise ValueError("验收文件与已完成的远端发布记录不符")
+        source = Path(args[2]).resolve()
+        runner = source / "tools/release_case.py"
+        if not runner.is_file():
+            return {"status": "missing-dependency", "reason": "远端缺少配套的 Toolbox 算例源码。"}
+        package = safe_member(root, args[1])
+        if not package.is_file() or package.stat().st_size != recorded["size"]:
+            raise ValueError("远端产物已缺失或与清单不符")
+        work = Path(tempfile.mkdtemp(prefix="verify-", dir=root))
+        task = {**request["task"], "artifact": str(package)}
+        if dependency := request.get("core_sdk"):
+            sdk = safe_member(root, dependency)
+            if dependency not in rows or not sdk.is_file() or sdk.stat().st_size != rows[dependency]["size"]:
+                raise ValueError("远端 FieldCore SDK 与原发布记录不符")
+            task["core_sdk"] = str(sdk)
+        if "frozen_input" in task:
+            snapshot = work / "input.json"
+            save_json(snapshot, task.pop("frozen_input"))
+            task["snapshot"] = str(snapshot)
+        invocation = work / "request.json"
+        save_json(invocation, task)
+        process = subprocess.run([sys.executable, "-B", "-X", "utf8", str(runner), "run", str(invocation),
+                                  "--output", str(work / "result")],
+                                 cwd=source, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        log = process.stdout + process.stderr
+        (work / "validation.log").write_text(log, encoding="utf-8")
+        return {"status": {0: "passed", 3: "missing-dependency"}.get(process.returncode, "failed"),
+                "reason": process.stderr[-2000:], "log": log[-16000:], "remote_report": str(work)}
     if action == "download":
         allowed = {row["path"] for item in completed_packages(root, plan, summary) for row in item["packages"]}
         if args[1] not in allowed:
@@ -372,7 +416,8 @@ def follow(task, output, report, write_bytes, update_tasks):
                 break
             time.sleep(0.7)
         for package in update["packages"]:
-            package["remote"] = {"alias": target.label, "plan": plan}
+            package["remote"] = {"alias": target.label, "plan": plan,
+                                 "transport": "wsl" if task["connection"].get("mode") == "wsl" else "ssh"}
             package["manifest_remote"] = package.pop("manifest")
             for row in package["packages"]:
                 row["remote_path"] = row.pop("path")
@@ -397,28 +442,23 @@ def fetch_package(plan_file, task_name, remote_path):
     entry = next((item for item in summary["tasks"] if item["name"] == task_name), None)
     if entry is None:
         raise ValueError(f"Linux 主机任务没有结果记录：{task_name}")
-    matched = next(((package, row) for package in entry.get("packages", ()) for row in package["packages"]
-                    if row["remote_path"] == remote_path), None)
-    if matched is None:
+    rows = (row for item in entry.get("packages", ()) for row in item["packages"])
+    artifact = next((row for row in rows if row["remote_path"] == remote_path), None)
+    if artifact is None:
         raise ValueError(f"文件未登记为本批次的 Linux 产物：{remote_path}")
-    package, artifact = matched
     destination = safe_member(root / task_name, remote_path)
     LinuxTarget(task["connection"]).download(task["remote_plan"], {"size": artifact["size"], "path": remote_path}, destination)
     artifact["path"] = destination.relative_to(root).as_posix()
-    manifest = root / "manifest.json"
-    if manifest.is_file():
-        published = read_json(manifest)
-        if version := published.get("release_version"):
-            from .local_batch import publish_release_archive
-
-            publish_release_archive(root, package, artifact, version)
-        for product in published["packages"]:
-            if product.get("remote", {}).get("plan") == task["remote_plan"]:
-                for row in product["packages"]:
-                    if row.get("remote_path") == remote_path:
-                        row.update(artifact)
-        save_json(manifest, published)
     if artifact["path"] not in entry["artifacts"]:
         entry["artifacts"].append(artifact["path"])
     save_json(root / "run.json", summary)
-    return safe_member(root, artifact["path"])
+    manifest = root / "manifest.json"
+    if manifest.is_file():
+        published = read_json(manifest)
+        for package in published["packages"]:
+            if package.get("remote", {}).get("plan") == task["remote_plan"]:
+                for row in package["packages"]:
+                    if row.get("remote_path") == remote_path:
+                        row["path"] = artifact["path"]
+        save_json(manifest, published)
+    return destination

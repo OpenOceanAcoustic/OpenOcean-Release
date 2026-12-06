@@ -40,11 +40,12 @@ print(json.dumps(dict(platform=sysconfig.get_platform(), version=list(sys.versio
 
 
 def python_selected(build):
-    return any("python" in row["components"] or "python" in row.get("bundle", "").split("+")
-               for row in build.get("products", ()))
+    return bool({"python", "python-wheel"}.intersection(build.get("integrations", ()))) or any(
+        "python" in row["components"] or "python" in row.get("bundle", "").split("+")
+        for row in build.get("products", ()))
 
 
-def binding_requirements(cmake, requests, sources):
+def binding_requirements(cmake, requests, sources, *, toolchain=None, work=None):
     checks = {}
     for req in requests:
         if "python" not in req.components and "python" not in req.bundle.split("+"):
@@ -58,8 +59,15 @@ def binding_requirements(cmake, requests, sources):
         checks[req.role, needs["python_mode"]] = (req, needs, info)
         if not needs["sdk_kinds"] or req.package_only or info:
             continue
-        for _, role, components in dependency_components(req, needs):
-            if "python" in components and role in sources:
+        dependencies = {(req.configuration, kind, role): (components, req.python)
+                        for kind, role, components in dependency_components(req, needs)}
+        reused = {}
+        if work is not None and isinstance(toolchain, Path) and req.role == "toolbox" and req.bundle and req.python:
+            from .local_integration import reusable_dependencies
+            reused = reusable_dependencies(toolchain, req, sources, work, dependencies)
+        for key, (components, _) in dependencies.items():
+            role = key[2]
+            if key not in reused and "python" in components and role in sources:
                 dependency = replace(req, role=role, source=sources[role])
                 checks.setdefault((role, "development"),
                                   (dependency, {"python_mode": "development", "bindings": "ON"}, {}))
@@ -163,19 +171,23 @@ def target_plan(document):
     for candidate in candidates:
         if not candidate.is_file() or not (info := identity(candidate, toolchain)):
             continue
+        candidate_checks = checks
+        if document.get("integrations"):
+            candidate_checks = binding_requirements(cmake, [replace(req, python=candidate) for req in requests],
+                                                    sources, toolchain=toolchain, work=work)
         prerequisites = [error_from(check_python, cmake, toolchain, replace(req, python=candidate),
-                                   {**needs, "bindings": "OFF"}, sdk) for req, needs, sdk in checks]
+                                   {**needs, "bindings": "OFF"}, sdk) for req, needs, sdk in candidate_checks]
         if reason := next(filter(None, prerequisites), ""):
             unavailable.append(reason)
             continue
         diagnostics = [error_from(check_python, cmake, toolchain, replace(req, python=candidate), needs, sdk)
-                       for req, needs, sdk in checks]
+                       for req, needs, sdk in candidate_checks]
         if not any(diagnostics):
             return {"status": "ready", "python": str(candidate)}
-        compatible.append((candidate, info, next(reason for reason in diagnostics if reason)))
+        compatible.append((candidate, info, next(reason for reason in diagnostics if reason), candidate_checks))
     ucrt = toolchain if toolchain and not isinstance(toolchain, Msvc) else None
-    base, info, reason = compatible[0] if compatible else (
-        None, {}, next(iter(unavailable), "找不到匹配的 Python 解释器。"))
+    base, info, reason, checks = compatible[0] if compatible else (
+        None, {}, next(iter(unavailable), "找不到匹配的 Python 解释器。"), checks)
     native = []
     if ucrt:
         system = ucrt / "ucrt64/bin/python.exe"
@@ -249,7 +261,9 @@ def install_environment(document, plan):
              "install", "--index-url", plan["pip_index"], "--only-binary=:all:", "-r", requirements],
             {"PIP_CONFIG_FILE": os.devnull})
     cmake = build_cmake(toolchain)
-    for req, needs, sdk in binding_requirements(cmake, requests, sources):
+    checks = binding_requirements(cmake, [replace(req, python=python) for req in requests], sources,
+                                   toolchain=toolchain, work=work if document.get("integrations") else None)
+    for req, needs, sdk in checks:
         reason = error_from(check_python, cmake, toolchain, replace(req, python=python), needs, sdk)
         if reason:
             raise ValueError(f"{req.role} · {reason}\n" + "\n".join(log))
