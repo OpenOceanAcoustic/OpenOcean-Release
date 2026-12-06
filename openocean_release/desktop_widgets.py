@@ -1,16 +1,25 @@
 """Fluent navigation and cards shared by the Release desktop pages."""
 
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
 from qfluentwidgets import (BodyLabel, FluentIcon, IconWidget, NavigationPushButton, PrimaryPushButton,
-                            PushButton, SimpleCardWidget, StrongBodyLabel, TransparentToolButton)
+                            PushButton, ScrollArea, SimpleCardWidget, StrongBodyLabel, TransparentToolButton)
 
 
 def action(title, *, primary=False, enabled=True):
     button = PrimaryPushButton(title) if primary else PushButton(title)
     button.setEnabled(enabled)
     return button
+
+
+def scroll_area(widget=None):
+    area = ScrollArea()
+    area.setWidgetResizable(True)
+    area.setObjectName("flatScroll")
+    if widget is not None:
+        area.setWidget(widget)
+    return area
 
 
 def card(title=None):
@@ -59,8 +68,6 @@ class SettingsGroup(SimpleCardWidget):
 
 
 class RailButton(NavigationPushButton):
-    progress = None
-
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if not event.isAutoRepeat():
@@ -70,52 +77,12 @@ class RailButton(NavigationPushButton):
             super().keyPressEvent(event)
 
     def paintEvent(self, event):
-        if self.progress is None:
-            super().paintEvent(event)
-        else:
-            self.paint_progress()
+        super().paintEvent(event)
         if self.hasFocus() and self.isEnabled():
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QColor("#146b76"))
             painter.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 5, 5)
-
-    def paint_progress(self):
-        state, first, last = self.progress
-        active, complete = state == "active", state == "complete"
-        accent = QColor("#087c83")
-        track = QColor("#b1c5cb")
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if active or (self.isEnter and self.isEnabled()):
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#dcebee") if active else QColor("#e3ecef"))
-            painter.drawRoundedRect(self.rect().adjusted(0, 2, 0, -2), 5, 5)
-        x, y, radius = 17, self.height() // 2, 7
-        painter.setPen(QPen(accent if active or complete else track, 1.4))
-        if not first:
-            painter.drawLine(x, 0, x, y - radius)
-        if not last:
-            painter.setPen(QPen(accent if complete else track, 1.4))
-            painter.drawLine(x, y + radius, x, self.height())
-        painter.setPen(QPen(accent if active or complete else track, 1.4))
-        painter.setBrush(accent if complete else QColor("#f4f7f8"))
-        painter.drawEllipse(x - radius, y - radius, radius * 2, radius * 2)
-        if complete:
-            painter.setPen(QPen(QColor("#ffffff"), 1.4))
-            painter.drawLine(x - 3, y, x - 1, y + 2)
-            painter.drawLine(x - 1, y + 2, x + 3, y - 3)
-        elif active:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(accent)
-            painter.drawEllipse(x - 3, y - 3, 6, 6)
-        font = self.font()
-        font.setBold(active)
-        painter.setFont(font)
-        painter.setPen(QColor("#172f3b" if self.isEnabled() else "#758b94"))
-        painter.drawText(QRect(35, 0, self.width() - 40, self.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
-
 
 class NavigationRail(QFrame):
     def __init__(self, title, *, primary=False):
@@ -168,10 +135,8 @@ class NavigationRail(QFrame):
 
     def show_routes(self, title, routes):
         self.title.setText(title)
-        self.layout_box.setSpacing(0 if title == "构建流程" else 7)
         for key, button in self.buttons.items():
             button.setVisible(key in routes)
-            button.progress = None
 
     def select(self, key):
         for route, button in self.buttons.items():
@@ -194,6 +159,14 @@ SHELL_STYLE = """
     QLabel#notice { color: #34525f; padding: 7px 4px; }
     QLabel#hostSummary { color: #335562; }
     QLabel#buildSummary { color: #284750; padding-top: 2px; }
+    QLabel#deliveryCount { color: #52717d; }
+    QLabel#deliveryNote, QLabel#componentAvailability {
+        color: #34525f; background: #edf4f6; border-radius: 5px; padding: 7px 10px;
+    }
+    QLabel#deliveryDestination { color: #526c78; padding: 4px 9px; }
+    QPlainTextEdit#deliveryScope {
+        background: #f1f6f7; color: #2c4955; border: none; border-radius: 5px; padding: 5px;
+    }
     QFrame#distributionSummary { border-top: 1px solid #cfdde2; }
     QComboBox { background: #ffffff; color: #203943; border: 1px solid #cadbdf;
         border-radius: 5px; min-height: 28px; padding: 1px 8px; }

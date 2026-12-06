@@ -178,6 +178,13 @@ def load_artifacts(manifests):
 
 def expected_artifacts(task):
     selection = task["selection"]
+    if choices := task.get("integration"):
+        for choice in choices:
+            kind = {"matlab": "matlab", "matlab-interface": "matlab",
+                    "python": "python-offline", "python-wheel": "python"}[choice]
+            yield dict(kind=kind, host=task["host"], role=task["role"], models=selection["models"],
+                       components=selection["components"], linkage="")
+        return
     components = set(selection["components"])
     kinds = [component for component in ("c", "cpp") if component in components]
     if "fieldcore" in components and "cpp" not in components:

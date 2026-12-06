@@ -16,13 +16,13 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QMenu,
+    QMessageBox, QPlainTextEdit, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (CheckBox, ComboBox, FluentIcon, SegmentedWidget, SpinBox, SwitchButton,
                             StrongBodyLabel, Theme, TitleLabel, TogglePushButton, setTheme, setThemeColor)
 
-from .desktop_widgets import NavigationRail, SHELL_STYLE, SettingsGroup, action, card
+from .desktop_widgets import NavigationRail, SHELL_STYLE, SettingsGroup, action, card, scroll_area
 from .desktop_distribution import ArtifactTable, OrganizePage, DATA
 from .docs import ROOT
 from .local_build import PRODUCTS, docs_task, profile_paths, python_candidates, read_json, save_json
@@ -41,7 +41,7 @@ STATUS = {"waiting": "等待", "running": "执行中", "succeeded": "成功", "f
 ACTIVITIES = {"target-inspect": "主机查询", "target-upload": "源码上传", "target-cuda-install": "CUDA 依赖",
               "target-python-plan": "Python 依赖检查", "target-python-install": "Python 环境准备",
               "target-plan": "生成构建计划", "target-fetch": "产物下载", "target-cancel": "取消远端任务",
-              "organize": "发版整理", "organize-fetch": "下载整理产物"}
+              "organize": "生成交付包", "organize-fetch": "下载基础包"}
 
 
 class PathPicker(QWidget):
@@ -162,7 +162,7 @@ class ProductOptions(QWidget):
         self.remote_paths = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        options = SettingsGroup("产物设置")
+        options = SettingsGroup("Toolbox 集成打包" if role == "toolbox" else "原生产物")
         layout.addWidget(options)
         self.include = CheckBox("加入本次分发")
         self.include.setParent(options)
@@ -173,15 +173,19 @@ class ProductOptions(QWidget):
         row.hide()
         row, self.components = buttons_row(key for key in cap["components"] if key not in {"python", "matlab", "wasm"})
         if self.components:
-            options.add_row("原生组件", row, FluentIcon.CODE)
+            options.add_row("原生组件", row, FluentIcon.CODE, wide=True)
         row, bindings = buttons_row(key for key in ("python", "matlab", "wasm") if key in cap["components"])
         self.components.update(bindings)
         if bindings:
-            options.add_row("语言包", row, FluentIcon.LANGUAGE)
+            if role == "toolbox":
+                for key, label in (("matlab", "MATLAB 接口 ZIP"), ("python", "Toolbox Python wheel")):
+                    if key in bindings:
+                        bindings[key].setText(label)
+            options.add_row("接口包" if role == "toolbox" else "语言包", row, FluentIcon.LANGUAGE, wide=True)
         kinds = tuple(cap["linkages"]) or ("none",)
         row, self.linkage = buttons_row(kinds, ("shared",) if "shared" in kinds else kinds[:1], control=TogglePushButton)
         if kinds != ("none",):
-            options.add_row("链接类型", row, FluentIcon.LINK)
+            options.add_row("链接类型", row, FluentIcon.LINK, wide=True)
         else:
             row.setParent(options)
             row.hide()
@@ -198,31 +202,28 @@ class ProductOptions(QWidget):
             self.cuda.hide()
             if cap["backends"]["cpu"]:
                 options.add_row("计算后端", QLabel("CPU"), FluentIcon.SPEED_HIGH)
-        self.docs = CheckBox("附带 API 文档")
-        options.add_row("文档", self.docs, FluentIcon.DOCUMENT)
         self.matlab_bundle = CheckBox("完整 .mltbx")
         self.python_bundle = CheckBox("七库 Python 离线包")
         if role == "toolbox":
             options.add_row("MATLAB 集成包", self.matlab_bundle, FluentIcon.APPLICATION)
             options.add_row("Python 集成包", self.python_bundle, FluentIcon.APPLICATION)
-            for bundle, key in ((self.matlab_bundle, "matlab"), (self.python_bundle, "python")):
-                bundle.toggled.connect(lambda on, component=self.components[key]:
-                                        component.setChecked(True) if on else None)
         self.build_dir = PathPicker()
         self.prefix = PathPicker()
         self.build_dir.edit.lineEdit().setPlaceholderText("留空使用独立的配置目录")
         self.prefix.edit.lineEdit().setPlaceholderText("留空使用默认安装目录")
-        storage = SettingsGroup("目录覆盖")
+        self.directory_settings = storage = SettingsGroup("目录覆盖")
         layout.addWidget(storage)
         storage.add_row("构建目录", self.build_dir, FluentIcon.FOLDER, wide=True)
         storage.add_row("安装目录", self.prefix, FluentIcon.FOLDER, wide=True)
         self.availability = QLabel()
         self.availability.setWordWrap(True)
+        self.availability.setObjectName("componentAvailability")
         options.rows.addWidget(self.availability)
         self.availability.hide()
+        layout.addStretch()
         self.build_dir.chosen.connect(self.refresh_options)
         boxes = (*self.components.values(), *self.models.values(), *self.linkage.values(),
-                 self.docs, self.matlab_bundle, self.python_bundle)
+                 self.matlab_bundle, self.python_bundle)
         for box in boxes:
             box.setProperty("optionLabel", box.text())
             box.toggled.connect(self.refresh_options)
@@ -262,16 +263,14 @@ class ProductOptions(QWidget):
             if cuda:
                 errors[self.cuda] = cuda
         if self.role == "toolbox":
-            matlab = (env.get("bundles") or errors.get(self.components["matlab"]) or env.get("matlab_bundle")
+            matlab = (env.get("bundles") or errors.get(self.components.get("matlab")) or env.get("matlab_bundle")
                       or (env.get("suite") if not only else ""))
-            python = (env.get("bundles") or errors.get(self.components["python"])
+            python = (env.get("bundles") or errors.get(self.components.get("python"))
                       or (env.get("python_suite") if not only else ""))
             if matlab:
                 errors[self.matlab_bundle] = matlab
             if python:
                 errors[self.python_bundle] = python
-        if env.get("docs"):
-            errors[self.docs] = env["docs"]
         return errors
 
     def refresh_options(self):
@@ -279,7 +278,7 @@ class ProductOptions(QWidget):
             return
         only, work, config = self.display_settings
         errors = self.option_errors(only)
-        controls = (*self.components.values(), self.docs, self.cuda, self.matlab_bundle, self.python_bundle)
+        controls = (*self.components.values(), self.cuda, self.matlab_bundle, self.python_bundle)
         for box in controls:
             reason = errors.get(box, "")
             label = box.property("optionLabel")
@@ -327,23 +326,30 @@ class ProductOptions(QWidget):
         return profile_paths(work, self.role, components, models, self.cuda.isChecked(), config)
 
     def preferences(self):
+        components = list(checked(self.components))
+        matlab, python = self.matlab_bundle.isChecked(), self.python_bundle.isChecked()
+        toolbox = self.role == "toolbox"
         return {
-            "include": self.include.isChecked(), "components": list(checked(self.components)),
+            "include": bool(components or matlab or python) if toolbox else self.include.isChecked(),
+            "components": components, **({"integration_selection": True} if toolbox else {}),
             "models": list(checked(self.models)), "linkage": list(checked(self.linkage)),
-            "docs": self.docs.isChecked(), "cuda": self.cuda.isChecked(),
-            "matlab_bundle": self.matlab_bundle.isChecked(), "python_bundle": self.python_bundle.isChecked(),
+            "cuda": self.cuda.isChecked(),
+            "matlab_bundle": matlab, "python_bundle": python,
             "build_dir": self.build_dir.edit.currentText(), "prefix": self.prefix.edit.currentText(),
         }
 
     def restore_preferences(self, values, on_change):
+        if self.role == "toolbox" and not values.get("integration_selection"):
+            values = values.copy() if values.get("include") else {}
+            values["components"] = [key for key in values.get("components", ()) if not values.get(key + "_bundle")]
         for name, buttons in (("components", self.components), ("models", self.models), ("linkage", self.linkage)):
             if isinstance(values.get(name), list):
                 for key, box in buttons.items():
                     box.setChecked(key in values[name])
             for box in buttons.values():
                 box.toggled.connect(on_change)
-        switches = [self.include, self.docs, self.cuda, self.matlab_bundle, self.python_bundle]
-        for key, box in zip(("include", "docs", "cuda", "matlab_bundle", "python_bundle"), switches):
+        switches = [self.include, self.cuda, self.matlab_bundle, self.python_bundle]
+        for key, box in zip(("include", "cuda", "matlab_bundle", "python_bundle"), switches):
             applicable = key not in {"matlab_bundle", "python_bundle"} or self.role == "toolbox"
             applicable &= key != "cuda" or bool(self.cap["backends"]["gpu"])
             box.setChecked(applicable and values.get(key) is True)
@@ -383,22 +389,30 @@ class ReleaseWindow(QWidget):
         self.save_timer.timeout.connect(self.save_preferences)
         self.setWindowTitle("OpenOcean Release")
         self.setObjectName("releaseShell")
-        self.resize(1230, 810)
+        self.resize(1440, 860)
         self.setMinimumSize(970, 620)
         self.plan = None
         self.run_root = None
         self.log_offset = 0
         self.cancelled = False
+        self.build_for_delivery = False
         self.workflow_log = None
         shell = QHBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
         self.main_nav = NavigationRail("OpenOcean Release", primary=True)
         shell.addWidget(self.main_nav)
-        center = QVBoxLayout()
-        center.setContentsMargins(27, 18, 27, 4)
-        center.setSpacing(12)
-        shell.addLayout(center, 1)
+        region = QHBoxLayout()
+        region.setContentsMargins(0, 0, 0, 0)
+        region.setSpacing(0)
+        shell.addLayout(region, 1)
+        region.addStretch(0)
+        self.center_panel = QWidget()
+        region.addWidget(self.center_panel, 1)
+        region.addStretch(0)
+        center = QVBoxLayout(self.center_panel)
+        center.setContentsMargins(24, 20, 24, 12)
+        center.setSpacing(14)
         self.heading = TitleLabel()
         center.addWidget(self.heading)
         self.pages = QStackedWidget()
@@ -424,12 +438,11 @@ class ReleaseWindow(QWidget):
         self.make_docs(workspace, figures, output, doc_python, doxygen)
         self.make_results()
         self.organize_page = OrganizePage(self)
-        self.pages.addWidget(self.organize_page)
         from .desktop_targets import TargetsPage
         self.targets_page = TargetsPage(self, self.preferences.get("targets", {}))
-        self.pages.insertWidget(0, self.targets_page)
+        self.make_delivery()
         self.configure_navigation()
-        self.pages.setCurrentWidget(self.targets_page)
+        self.pages.setCurrentWidget(self.delivery_page)
         self.update_navigation()
         self.completed.connect(self.background_done)
         self.branches_completed.connect(self.update_remote_branches)
@@ -451,19 +464,63 @@ class ReleaseWindow(QWidget):
         if self.config_error:
             self.message.setText(self.config_error)
 
+    def make_delivery(self):
+        self.delivery_page = QWidget()
+        layout = QVBoxLayout(self.delivery_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        toolbar = QHBoxLayout()
+        layout.addLayout(toolbar)
+        self.delivery_source = SegmentedWidget()
+        self.delivery_source.setFixedWidth(332)
+        self.delivery_source.addItem("source", "从源码构建")
+        self.delivery_source.addItem("reuse", "复用已有基础包")
+        toolbar.addWidget(self.delivery_source)
+        self.edit_build = action("调整构建选择")
+        self.edit_build.clicked.connect(self.show_source_setup)
+        self.edit_build.hide()
+        toolbar.addWidget(self.edit_build)
+        toolbar.addStretch()
+        tools = action("工具")
+        tools.setMenu(QMenu(tools))
+        tools.menu().addAction("独立生成离线文档", lambda: self.pages.setCurrentWidget(self.docs_page))
+        toolbar.addWidget(tools)
+        self.delivery_steps = QStackedWidget()
+        choose_source = QLabel("选择产物来源。", alignment=Qt.AlignmentFlag.AlignTop)
+        self.delivery_steps.addWidget(choose_source)
+        self.delivery_steps.addWidget(self.targets_page)
+        self.delivery_steps.addWidget(self.organize_page)
+        layout.addWidget(self.delivery_steps, 1)
+        self.delivery_source.currentItemChanged.connect(self.change_delivery_source)
+        self.pages.addWidget(self.delivery_page)
+
+    def show_source_setup(self):
+        self.delivery_steps.setCurrentWidget(self.targets_page)
+        self.edit_build.hide()
+        self.targets_page.queue_query()
+
+    def set_build_controls_enabled(self, enabled):
+        self.delivery_source.setEnabled(enabled)
+        self.targets_page.setEnabled(enabled)
+
+    def change_delivery_source(self, route):
+        self.organize_page.reset_sources()
+        self.organize_page.set_import_mode(route == "reuse")
+        if route == "source":
+            self.show_source_setup()
+        else:
+            self.edit_build.hide()
+            self.delivery_steps.setCurrentWidget(self.organize_page)
+
     def configure_navigation(self):
         self.destinations = {
-            "build": ("构建与打包", FluentIcon.DEVELOPER_TOOLS, self.targets_page),
-            "organize": ("发版整理", FluentIcon.FOLDER, self.organize_page),
-            "docs": ("离线文档", FluentIcon.DOCUMENT, self.docs_page),
-            "results": ("任务中心", FluentIcon.COMMAND_PROMPT, self.results_page),
+            "delivery": ("创建交付", FluentIcon.FOLDER, self.delivery_page),
+            "results": ("任务与日志", FluentIcon.COMMAND_PROMPT, self.results_page),
         }
         for key, (label, icon, widget) in self.destinations.items():
             self.main_nav.add_route(key, label, icon, lambda page=widget: self.pages.setCurrentWidget(page))
-        self.section_nav.add_route("hosts", "选择主机", FluentIcon.HOME, lambda: self.show_build_step(0))
-        self.section_nav.add_route("products", "选择产物", FluentIcon.APPLICATION, lambda: self.show_build_step(1))
         self.section_nav.add_route("docs-input", "文档配置", FluentIcon.SETTING, lambda: self.pages.setCurrentWidget(self.docs_page))
-        self.section_nav.add_route("preview", "执行预览", FluentIcon.VIEW, lambda: self.show_results(0))
+        self.section_nav.add_route("preview", "命令与计划", FluentIcon.VIEW, lambda: self.show_results(0))
         self.section_nav.add_route("terminal", "终端日志", FluentIcon.COMMAND_PROMPT, lambda: self.show_results(1))
         self.section_nav.add_route("artifacts", "分发产物", FluentIcon.FOLDER, lambda: self.show_results(2))
         self.section_nav.add_route("activity", "过程日志", FluentIcon.HISTORY, lambda: self.show_results(3))
@@ -473,9 +530,9 @@ class ReleaseWindow(QWidget):
         summary_layout = QVBoxLayout(self.summary_card)
         summary_layout.setContentsMargins(5, 15, 5, 0)
         summary_layout.setSpacing(8)
-        summary_layout.addWidget(StrongBodyLabel("本次分发"))
-        self.summary_content = QScrollArea(widgetResizable=True)
-        self.summary_content.setObjectName("flatScroll")
+        self.summary_title = StrongBodyLabel("构建选择")
+        summary_layout.addWidget(self.summary_title)
+        self.summary_content = scroll_area()
         summary_layout.addWidget(self.summary_content)
         self.summary_text = QLabel(wordWrap=True)
         self.summary_text.setObjectName("buildSummary")
@@ -483,48 +540,49 @@ class ReleaseWindow(QWidget):
         self.summary_content.setWidget(self.summary_text)
         self.section_nav.add_details(self.summary_card)
         self.pages.currentChanged.connect(self.update_navigation)
-        self.targets_page.steps.currentChanged.connect(self.update_navigation)
+        self.delivery_steps.currentChanged.connect(self.update_navigation)
         self.result_sections.currentChanged.connect(self.update_navigation)
 
     def update_navigation(self, _index=None):
         current = self.pages.currentWidget()
-        key, label = next((key, label) for key, (label, _, widget) in self.destinations.items() if widget is current)
+        key, label = next(((key, label) for key, (label, _, widget) in self.destinations.items() if widget is current),
+                          ("docs", "独立生成离线文档"))
         self.main_nav.select(key)
         self.heading.setText(label)
-        build_preview = (key == "results" and self.result_sections.currentIndex() == 0 and self.plan
-                         and any(task["kind"] in ("package", "sdk", "ssh") for task in self.plan[1]))
-        self.summary_card.setVisible(key == "build" or bool(build_preview))
-        steps = ("hosts", "products", "preview")
-        if key == "build" or build_preview:
-            active = 2 if build_preview else self.targets_page.steps.currentIndex()
-            self.section_nav.show_routes("构建流程", steps)
-            for index, route in enumerate(steps):
-                state = "complete" if index < active else "active" if index == active else "pending"
-                self.section_nav.buttons[route].progress = (state, index == 0, index == len(steps) - 1)
-            self.section_nav.select(steps[active])
-            self.refresh_build_summary()
+        self.center_panel.setMaximumWidth(1740 if key == "delivery" else 16777215)
+        self.summary_title.setVisible(key != "delivery")
+        if key == "delivery":
+            building = self.delivery_steps.currentWidget() is self.targets_page
+            if building:
+                self.section_nav.show_routes("本次构建", ())
+                self.summary_card.show()
+                self.refresh_build_summary()
+            self.section_nav.setVisible(building and self.width() >= 1210)
         elif key == "docs":
+            self.summary_card.hide()
             self.section_nav.show_routes("文档流程", ("docs-input", "preview", "activity"))
             self.section_nav.select("docs-input")
-        elif key == "organize":
-            self.section_nav.hide()
         else:
+            self.summary_card.setVisible(self.result_sections.currentIndex() == 0 and bool(self.plan)
+                                         and any(task["kind"] == "batch-publish" for task in self.plan[1]))
+            self.refresh_build_summary()
             routes = ("preview", "terminal", "artifacts", "activity")
             self.section_nav.show_routes("任务视图", routes)
             self.section_nav.select(routes[self.result_sections.currentIndex()])
-        if key != "organize":
+        if key != "delivery":
             self.section_nav.show()
-        self.section_nav.buttons["products"].setEnabled(self.targets_page.next_button.isEnabled())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if (hasattr(self, "delivery_steps") and self.pages.currentWidget() is self.delivery_page
+                and self.delivery_steps.currentWidget() is self.targets_page):
+            self.section_nav.setVisible(event.size().width() >= 1210)
 
     def refresh_build_summary(self):
         self.summary_text.setText(self.targets_page.distribution_summary())
-        height = self.summary_text.heightForWidth(194)
-        self.summary_text.setMinimumHeight(self.summary_text.sizeHint().height())
-        self.summary_content.setFixedHeight(min(240, max(50, height + 8)))
-
-    def show_build_step(self, index):
-        self.targets_page.show_step(index)
-        self.pages.setCurrentWidget(self.targets_page)
+        height = self.summary_text.heightForWidth(186)
+        self.summary_text.setMinimumHeight(max(0, height))
+        self.summary_content.setFixedHeight(min(240, max(50, height + 14)))
 
     def show_results(self, index):
         self.result_sections.setCurrentIndex(index)
@@ -662,9 +720,7 @@ class ReleaseWindow(QWidget):
             source_form.addRow(name, row)
             source_form.addRow("", status)
         outer.addStretch()
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setObjectName("flatScroll")
-        scroll.setWidget(panel)
+        scroll = scroll_area(panel)
         dialog_layout.addWidget(scroll)
         self.source_message = QLabel(wordWrap=True)
         self.source_message.hide()
@@ -682,7 +738,7 @@ class ReleaseWindow(QWidget):
     def make_build_settings(self):
         self.kind = SegmentedWidget()
         self.kind.addItem("build", "构建并打包")
-        self.kind.addItem("package-only", "仅打包")
+        self.kind.addItem("package-only", "仅重打基础包")
         self.kind.setCurrentItem("build")
         self.config = ComboBox()
         self.config.addItems(["Release", "RelWithDebInfo", "Debug", "MinSizeRel"])
@@ -703,10 +759,8 @@ class ReleaseWindow(QWidget):
             signal.connect(self.schedule_save)
 
     def make_docs(self, workspace, figures, output, doc_python, doxygen):
-        self.docs_page = QScrollArea(widgetResizable=True)
-        self.docs_page.setObjectName("flatScroll")
         panel = QWidget()
-        self.docs_page.setWidget(panel)
+        self.docs_page = scroll_area(panel)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         source = SettingsGroup("文档来源")
@@ -798,12 +852,12 @@ class ReleaseWindow(QWidget):
         self.open_folder.clicked.connect(lambda: self.open_path(self.run_root))
         self.open_artifact = action("打开所选产物", enabled=False)
         self.open_artifact.clicked.connect(self.open_selected_artifact)
-        self.organize_artifacts = action("加入发版整理", enabled=False)
-        self.organize_artifacts.clicked.connect(self.organize_batch)
+        self.review_artifacts = action("审阅本批基础包", enabled=False)
+        self.review_artifacts.clicked.connect(self.review_batch)
         artifacts_actions.addWidget(self.open_folder)
         artifacts_actions.addWidget(self.open_artifact)
         artifacts_actions.addWidget(self.fetch)
-        artifacts_actions.addWidget(self.organize_artifacts)
+        artifacts_actions.addWidget(self.review_artifacts)
         artifacts_actions.addStretch()
         artifacts_layout.addLayout(artifacts_actions)
         self.artifacts.tree.currentItemChanged.connect(self.fetch_selection)
@@ -843,19 +897,23 @@ class ReleaseWindow(QWidget):
         self.activity(ACTIVITIES.get(action, "操作"), error or "完成")
         if action == "organize":
             if error:
-                self.organize_page.note.setText(error)
+                self.organize_page.failed(error)
                 self.message.setText(error)
             else:
                 self.organize_page.finished(*data)
-                self.message.setText("发版整理完成。")
+                self.message.setText("交付包已生成。")
             self.start.setEnabled(self.plan is not None)
             self.copy_command.setEnabled(self.plan is not None)
         elif action == "organize-fetch":
             if error:
-                self.organize_page.note.setText(error)
+                self.organize_page.update_row_actions()
+                self.organize_page.set_note(error)
             else:
                 self.organize_page.import_sources(self.organize_page.sources)
         elif error:
+            if action in ("target-plan", "target-python-plan", "target-python-install"):
+                self.targets_page.start_when_ready = False
+                self.set_build_controls_enabled(True)
             self.alert(error)
             self.start.setEnabled(self.plan is not None)
             self.copy_command.setEnabled(self.plan is not None)
@@ -871,12 +929,16 @@ class ReleaseWindow(QWidget):
         elif action == "target-python-install":
             self.targets_page.preview_with_python(data)
         elif action == "target-plan":
-            self.set_plan(data[0].parent, data[1])
+            start = self.targets_page.start_when_ready
+            self.targets_page.start_when_ready = False
+            self.set_plan(data[0].parent, data[1], show_preview=not start)
+            if start:
+                self.start_plan()
         elif action == "target-fetch":
             self.refresh_results()
             self.message.setText(f"已下载 {data}")
-            if self.pages.currentWidget() is self.organize_page:
-                self.organize_batch()
+            if self.organize_page.sources == self.artifact_manifests:
+                self.organize_page.import_sources(self.artifact_manifests)
         elif action == "target-cancel":
             self.message.setText("已发送远端取消请求。")
 
@@ -889,6 +951,7 @@ class ReleaseWindow(QWidget):
         self.git.candidates(git_candidates())
         self.refresh_sources()
         self.source_dialog.exec()
+        self.targets_page.queue_query()
 
     def refresh_sources(self):
         statuses = {"ready": "已有源码", "missing": "缺少源码", "conflict": "路径有冲突"}
@@ -1005,7 +1068,7 @@ class ReleaseWindow(QWidget):
         self.expected_table.clear()
         return True
 
-    def set_plan(self, run, tasks):
+    def set_plan(self, run, tasks, *, show_preview=True):
         if self.process.state() != QProcess.ProcessState.NotRunning or getattr(self, "querying", False):
             return
         self.plan = run, tasks
@@ -1024,9 +1087,13 @@ class ReleaseWindow(QWidget):
         overview = f"输出目录  {run}\n终端命令  {execution_command(run / 'plan.json')}"
         summaries = [f"分发版本号  {version}\n{overview}" if version else overview]
         for task in tasks:
-            label = {"sdk": "只准备依赖", "docs": "离线站点和 ZIP", "release-docs": "附带 API 文档", "package": "分发包",
+            label = {"sdk": "只准备依赖", "sdk-stage": "复用已安装的配套构件",
+                     "docs": "离线站点和 ZIP", "release-docs": "附带 API 文档", "package": "分发包",
                      "clone": "克隆源码", "ssh": "Linux 主机", "batch-publish": "汇总产物与文档"}[task["kind"]]
             lines = [f"{task['name']}  ·  {label}"]
+            if task["kind"] == "sdk-stage":
+                summaries.append("\n".join((*lines, *task["records"])))
+                continue
             if task["kind"] == "clone":
                 lines += [PRODUCTS[task["role"]], task["url"], task["ref"] or "远端默认分支", task["destination"]]
                 summaries.append("\n".join(lines))
@@ -1062,6 +1129,10 @@ class ReleaseWindow(QWidget):
                 lines.append(" / ".join(LABELS.get(key, key) for key in selected["components"]))
                 lines.append("  ·  ".join(", ".join(selected[key]) for key in ("models", "linkage")
                                            if selected[key] != ("none",)))
+                if task.get("integration"):
+                    lines.append("组装已有构件")
+                elif task.get("package_only"):
+                    lines.append("复用已登记构件")
             if task.get("requires"):
                 lines.append("依赖  " + ", ".join(task["requires"]))
             lines.append("源码  " + task["cwd"])
@@ -1080,9 +1151,11 @@ class ReleaseWindow(QWidget):
         self.start.setEnabled(True)
         self.copy_command.setEnabled(True)
         cloning = tasks[0]["kind"] == "clone"
-        self.start.setText("确认克隆" if cloning else "开始执行")
+        self.start.setText("确认克隆" if cloning else
+                           "构建基础包" if any(task["kind"] == "batch-publish" for task in tasks) else "生成离线文档")
         self.message.setText("请核对下载的库、版本和目标目录。" if cloning else "核对命令与输出，确认后开始执行。")
-        self.show_results(0)
+        if show_preview:
+            self.show_results(0)
 
     def copy_plan_command(self):
         if not self.plan:
@@ -1097,16 +1170,20 @@ class ReleaseWindow(QWidget):
         self.message.setText("已保存计划并复制终端命令。")
 
     def start_plan(self):
-        if not self.plan:
+        if not self.plan or self.process.state() != QProcess.ProcessState.NotRunning or getattr(self, "querying", False):
             return
         run, tasks = self.plan
         self.cloning = tasks[0]["kind"] == "clone"
         try:
             request = self.save_preview(run, tasks)
         except (OSError, ValueError) as error:
+            self.set_build_controls_enabled(True)
             self.alert(str(error))
             return
         self.plan = None
+        self.build_for_delivery = any(task["kind"] == "batch-publish" for task in tasks)
+        if self.build_for_delivery:
+            self.set_build_controls_enabled(False)
         self.run_root = run
         self.workflow_log = run / "workflow.log"
         try:
@@ -1117,9 +1194,10 @@ class ReleaseWindow(QWidget):
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.cancelled = False
         self.last_summary = None
+        self.artifact_manifests = []
         self.log.clear()
         self.artifacts.clear()
-        self.organize_artifacts.setEnabled(False)
+        self.review_artifacts.setEnabled(False)
         self.start.setEnabled(False)
         self.copy_command.setEnabled(False)
         self.cancel.setEnabled(True)
@@ -1219,15 +1297,28 @@ class ReleaseWindow(QWidget):
         batch = self.run_root / "manifest.json"
         if batch.is_file():
             self.artifact_manifests = [batch]
-        self.organize_artifacts.setEnabled(bool(self.artifact_manifests))
+        self.review_artifacts.setEnabled(bool(self.artifact_manifests) and
+                                         self.process.state() == QProcess.ProcessState.NotRunning)
         self.artifacts.apply_filter()
 
-    def organize_batch(self):
-        self.pages.setCurrentWidget(self.organize_page)
-        version = self.targets_page.release_version.text().strip()
-        if len(self.artifact_manifests) == 1:
-            version = read_json(self.artifact_manifests[0]).get("release_version") or version
-        self.organize_page.import_sources(self.artifact_manifests, version)
+    def review_batch(self):
+        summary = self.last_summary or {}
+        failures = []
+        for task in summary.get("tasks", ()):
+            remote = task.get("remote_tasks", ())
+            for entry in (task, *remote):
+                status = entry["status"]
+                if status != "succeeded":
+                    name = f"{task['name']} / {entry['name']}" if entry is not task else task["name"]
+                    failures.append((name, STATUS.get(status, status)))
+        if not self.artifact_manifests and not failures:
+            failures.append(("基础包清单缺失", "未生成"))
+        self.delivery_source.setCurrentItem("source")
+        self.organize_page.build_result(self.artifact_manifests, failures)
+        self.delivery_steps.setCurrentWidget(self.organize_page)
+        self.edit_build.show()
+        self.pages.setCurrentWidget(self.delivery_page)
+        self.message.clear()
 
     def fetch_selection(self, current, _previous=None):
         payload = (current.data(0, DATA) or {}) if current else {}
@@ -1287,6 +1378,10 @@ class ReleaseWindow(QWidget):
         self.cancel.setEnabled(True)
         self.cancelled = False
         self.cloning = False
+        self.build_for_delivery = any(task["kind"] == "batch-publish"
+                                      for task in read_json(self.run_root / "plan.json")["tasks"])
+        if self.build_for_delivery:
+            self.set_build_controls_enabled(False)
         self.workflow_log = self.run_root / "workflow.log"
         self.activity("主机连接", f"重连批次 {self.run_root.name}")
         self.process.start(command, [*args, "--resume"])
@@ -1341,11 +1436,18 @@ class ReleaseWindow(QWidget):
                              "已取消" if self.cancelled else f"批次结束 · 退出代码 {code}")
         self.activity("执行", self.message.text())
         self.workflow_log = None
+        review = self.build_for_delivery
+        self.build_for_delivery = False
+        if review:
+            self.set_build_controls_enabled(True)
         if self.cloning and code == 0 and not self.cancelled:
             self.targets_page.local_sources_changed()
-            self.pages.setCurrentWidget(self.targets_page)
-            self.targets_page.show_step(0)
-            self.message.setText("克隆完成。请查询所选主机以读取新的源码。")
+            self.delivery_source.setCurrentItem("source")
+            self.show_source_setup()
+            self.pages.setCurrentWidget(self.delivery_page)
+        elif review and not disconnected:
+            self.review_artifacts.setEnabled(bool(self.artifact_manifests))
+            self.review_batch()
         elif not disconnected and self.pages.currentWidget() is self.results_page:
             self.show_results(2)
 
@@ -1353,6 +1455,10 @@ class ReleaseWindow(QWidget):
         if error == QProcess.ProcessError.FailedToStart:
             self.timer.stop()
             self.cancel.setEnabled(False)
+            self.saved_batch.setEnabled(True)
+            if self.build_for_delivery:
+                self.build_for_delivery = False
+                self.set_build_controls_enabled(True)
             self.alert(self.process.errorString())
 
     def closeEvent(self, event):

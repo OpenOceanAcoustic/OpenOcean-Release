@@ -117,7 +117,7 @@ def prepare_batch(document):
                                   str(PurePosixPath(selection["workspace"]) / PRODUCTS["toolbox"]),
                               download=selected.get("download", True), previews=remote["tasks"]))
         else:
-            nodes, _ = requests_for_target(selection, run / name)
+            nodes, _ = requests_for_target(selection, run / name, run / "integrations")
             for task in nodes:
                 task["name"] = f"{name}-{task['name']}"
                 task["requires"] = [f"{name}-{dependency}" for dependency in task.get("requires", ())]
@@ -134,7 +134,7 @@ def prepare_batch(document):
 
 
 def package_source(task, publish=False):
-    if task["kind"] != "package" or not task.get("build"):
+    if task["kind"] not in ("package", "sdk") or not task.get("build"):
         return
     stamp = task.get("source_snapshot")
     receipt = Path(task["build"]) / "release-source.json"

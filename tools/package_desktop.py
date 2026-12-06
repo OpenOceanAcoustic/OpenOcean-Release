@@ -71,10 +71,9 @@ def main():
         (app / "快速开始.txt").write_text(
             "OpenOcean Release\n\n"
             "解压整个 ZIP，双击 OpenOcean-Release.exe。\n"
-            "左侧图标栏可展开，右侧显示构建步骤、本次分发摘要或任务视图。\n"
-            "Static 和 Shared 可以同时勾选，CUDA 使用独立开关。\n"
-            "1. 选择本机 UCRT64、本机 MSVC 或 Linux 主机，查询环境并自动填充路径。\n"
-            "2. 选择打包内容，预览构建计划，然后执行或复制终端命令。\n"
+            "1. 打开「创建交付」，选择「从源码构建」或「复用已有基础包」。\n"
+            "2. 从源码构建时，选择主机，在「库与模型」选择原生产物，在「Toolbox 集成打包」选择 MATLAB 或 Python 产物。\n"
+            "3. 两类任务可以一键执行。构建完成后，在交付预览审阅实际文件，再选择是否生成交付包。\n"
             "Python：依赖按选中的产物检查，确认后创建独立环境并用 pip 安装。\n"
             "Linux 主机支持 SSH 别名、地址和本机 WSL 发行版。SSH 断线可打开原 plan.json 重连。\n"
             "任务中心提供执行预览、终端日志、过程日志和分发产物。\n"
@@ -85,11 +84,11 @@ def main():
             "CUDA：按模型库声明的能力和目标主机的 Toolkit 开启。Python 绑定按所选产物启用。\n"
             "文档：附带 API 文档只需 Python 和 Toolbox 源码。完整网站另外使用 Doxygen。\n"
             "图件：可选包含 manifest.json 的 figures 目录。\n"
-            "MATLAB 交付：在「发版整理」导入清单、勾选一个完整 .mltbx，再选择「MATLAB 交付」。\n"
-            "在「离线文档」设置文档 Python、含 Core 与 Toolbox 的源码工作区和可选图件目录。\n"
+            "MATLAB 交付：导入清单后，在交付预览勾选一个完整 .mltbx，再选择「MATLAB 交付」。\n"
+            "在「工具 → 独立生成离线文档」设置文档 Python、含 Core 与 Toolbox 的源码工作区和可选图件目录。\n"
             "若 Toolbox 使用单独工作树，在「本机源码与分支」指定它。请使用包含 MATLAB 专用文档生成器的 Toolbox 源码。\n"
             "配置自动保存到 OpenOcean-Release.exe 同目录的 config.json。\n"
-            "预览后可开始执行，或复制终端命令。界面和终端使用同一执行入口。\n",
+            "「构建选项」提供终端命令预览。窗口关闭时保存选项。\n",
             encoding="utf-8-sig")
         package = folder / filename
         with ZipFile(package, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:

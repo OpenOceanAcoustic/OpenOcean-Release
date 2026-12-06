@@ -5,14 +5,14 @@ import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 
-from PySide6.QtCore import QProcess, Qt
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QSplitter,
-                               QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (CaptionLabel, CheckBox, ComboBox, FluentIcon, LineEdit, SpinBox,
-                            TransparentPushButton, setCustomStyleSheet)
+                               QSizePolicy, QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, IndeterminateProgressBar, SpinBox, StrongBodyLabel, TogglePushButton
 
-from .desktop_widgets import SettingsGroup, action, card
+from .desktop_distribution import MODEL_NAMES
+from .desktop_widgets import SettingsGroup, action, card, scroll_area
 from .local_batch import apply_python_plans, prepare_batch, python_plans, upload_sources
 from .local_build import PRODUCTS, detect_msys
 from .local_cuda import CUDA_INSTALL_TIMEOUT, CUDA_VERSION
@@ -31,6 +31,8 @@ UCRT_PATHS = {"matlab": "MATLAB EXE", "offline": "Python 离线依赖"}
 
 def combo(form, label, value, choices=()):
     box = QComboBox(editable=True)
+    box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    box.setMinimumContentsLength(12)
     box.addItems([str(option) for option in choices])
     box.setEditText(str(value or ""))
     box.lineEdit().setPlaceholderText("自动检测")
@@ -44,24 +46,32 @@ class TargetPane(QWidget):
         self.page, self.target = page, target
         self.report = None
         self.query_status = "未查询"
+        self.query_error = ""
+        self.revision = 0
         self.products = {}
         self.saved = settings.get("products", {})
         self.overrides = settings.get("sources", {})
         self.options = {}
         self.host = QWidget()
-        host_layout = QVBoxLayout(self.host)
+        host_layout = QHBoxLayout(self.host)
         host_layout.setContentsMargins(0, 0, 0, 0)
-        host_layout.setSpacing(10)
+        host_layout.setSpacing(12)
+        host_summary = QWidget()
+        host_summary_layout = QVBoxLayout(host_summary)
+        host_summary_layout.setContentsMargins(0, 0, 0, 0)
+        host_summary_layout.setSpacing(10)
+        host_layout.addWidget(host_summary, 1)
         connection, connection_layout = card("连接设置" if target == "linux" else "源码与工作区")
-        host_layout.addWidget(connection)
+        host_summary_layout.addWidget(connection)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         connection_layout.addLayout(form)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
-        product_toolbar, toolbar_content = card()
+        self.shared_bar, toolbar_content = card()
         toolbar = QHBoxLayout()
         toolbar_content.addLayout(toolbar)
-        layout.addWidget(product_toolbar)
+        layout.addWidget(self.shared_bar)
         self.shared = CheckBox("共用产品选择")
         self.shared.setChecked(settings.get("shared", True))
         self.shared.toggled.connect(lambda checked: page.apply_common(self) if checked else page.owner.schedule_save())
@@ -94,6 +104,7 @@ class TargetPane(QWidget):
         else:
             directory = QLabel(str(page.owner.workspace.path() or ""))
             directory.setWordWrap(True)
+            directory.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
             directory.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             page.owner.workspace.edit.editTextChanged.connect(directory.setText)
             row = QWidget()
@@ -113,13 +124,14 @@ class TargetPane(QWidget):
             form.addRow("源码工作区", row)
 
         paths_card, paths_layout = card()
-        host_layout.addWidget(paths_card)
+        host_layout.addWidget(paths_card, 1, Qt.AlignmentFlag.AlignTop)
         paths_toggle = CheckBox("显示路径与依赖")
         paths_layout.addWidget(paths_toggle)
         fields = QWidget()
         paths_layout.addWidget(fields)
         details = QFormLayout(fields)
         details.setContentsMargins(0, 0, 0, 0)
+        details.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         paths_toggle.toggled.connect(fields.setVisible)
         paths_toggle.setChecked(True)
         if target == "linux":
@@ -178,21 +190,42 @@ class TargetPane(QWidget):
         details.addRow("", self.cuda_prepare)
         for control in self.options.values():
             control.editTextChanged.connect(self.invalidate)
+            control.lineEdit().editingFinished.connect(page.queue_query)
+            control.activated.connect(page.queue_query)
+        if target == "linux":
+            self.mode.activated.connect(page.queue_query)
+            self.port.editingFinished.connect(page.queue_query)
         self.summary = QLabel(wordWrap=True)
         self.summary.setObjectName("hostSummary")
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.show_summary("查询后显示实际环境。")
         self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         environment_card, environment_layout = card("环境检测")
-        host_layout.addWidget(environment_card)
+        host_summary_layout.addWidget(environment_card)
         environment_layout.addWidget(self.summary)
-        host_layout.addStretch()
+        host_summary_layout.addStretch()
         self.models = QTreeWidget()
         self.models.setObjectName("modelTree")
-        self.models.setHeaderLabel("库与模型")
+        self.models.setHeaderHidden(True)
+        self.models.setAccessibleName("库与模型")
         self.models.setMinimumWidth(156)
         self.models.currentItemChanged.connect(self.focus_model)
         self.models.itemChanged.connect(self.select_model)
+        model_panel = QWidget()
+        model_layout = QVBoxLayout(model_panel)
+        model_layout.setContentsMargins(0, 0, 0, 0)
+        model_layout.setSpacing(6)
+        model_actions = QHBoxLayout()
+        model_actions.addWidget(StrongBodyLabel("库与模型"))
+        model_actions.addStretch()
+        self.select_all = action("取消全选", enabled=False)
+        self.select_all.setMinimumWidth(self.select_all.sizeHint().width())
+        self.select_all.setText("全选")
+        self.select_all.setToolTip("批量勾选当前主机的库与模型")
+        self.select_all.clicked.connect(lambda: self.set_model_selection(not self.all_models_selected()))
+        model_actions.addWidget(self.select_all)
+        model_layout.addLayout(model_actions)
+        model_layout.addWidget(self.models, 1)
         self.editors = QStackedWidget()
         self.model_context = QLabel()
         detail = QWidget()
@@ -200,13 +233,18 @@ class TargetPane(QWidget):
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.addWidget(self.model_context)
         detail_layout.addWidget(self.editors, 1)
-        split = QSplitter()
-        split.setChildrenCollapsible(False)
-        split.addWidget(self.models)
-        split.addWidget(detail)
-        split.setStretchFactor(1, 1)
-        split.setSizes((170, 590))
-        layout.addWidget(split, 1)
+        self.native_split = QSplitter()
+        self.native_split.setChildrenCollapsible(False)
+        self.native_split.addWidget(model_panel)
+        self.native_split.addWidget(detail)
+        self.native_split.setStretchFactor(1, 1)
+        self.native_split.setSizes((170, 590))
+        layout.addWidget(self.native_split, 1)
+        self.toolbox_panel = QWidget()
+        self.toolbox_layout = QVBoxLayout(self.toolbox_panel)
+        self.toolbox_layout.setContentsMargins(0, 4, 0, 0)
+        layout.addWidget(self.toolbox_panel)
+        self.toolbox_panel.hide()
         if target == "linux":
             self.upload_review, review_layout = card("确认上传范围")
             review_selection = QHBoxLayout()
@@ -228,7 +266,7 @@ class TargetPane(QWidget):
             cancel_upload.clicked.connect(self.upload_review.hide)
             upload_actions.addWidget(cancel_upload)
             self.upload_review.hide()
-            host_layout.insertWidget(host_layout.count() - 1, self.upload_review)
+            host_summary_layout.insertWidget(host_summary_layout.count() - 1, self.upload_review)
 
     def focus_model(self, current, _previous):
         if current:
@@ -238,20 +276,34 @@ class TargetPane(QWidget):
 
     def select_model(self, item, _column):
         role, model = item.data(0, Qt.ItemDataRole.UserRole)
-        product = self.products[role]
-        enabled = item.checkState(0) == Qt.CheckState.Checked
-        controls = {box: enabled for box in product.models.values()} if not model else {product.models[model]: enabled}
-        if model and enabled and not product.include.isChecked():
-            controls.update({box: key == model for key, box in product.models.items()})
-        for control, checked in controls.items():
-            control.blockSignals(True)
-            control.setChecked(checked)
-            control.blockSignals(False)
-        product.include.blockSignals(True)
-        product.include.setChecked(any(box.isChecked() for box in product.models.values()))
-        product.include.blockSignals(False)
-        product.refresh_options()
-        self.page.selection_changed(self, role)
+        self.set_model_selection(item.checkState(0) == Qt.CheckState.Checked, role=role, model=model)
+
+    def set_model_selection(self, enabled, *, role=None, model=""):
+        roles = tuple(key for key in self.products if key != "toolbox") if role is None else (role,)
+        for key in roles:
+            product = self.products[key]
+            controls = {product.models[model]: enabled} if model else dict.fromkeys(product.models.values(), enabled)
+            if model and enabled and not product.include.isChecked():
+                controls = {box: name == model for name, box in product.models.items()}
+            for control, checked in controls.items():
+                control.blockSignals(True)
+                control.setChecked(checked)
+                control.blockSignals(False)
+            product.include.blockSignals(True)
+            product.include.setChecked(any(box.isChecked() for box in product.models.values()))
+            product.include.blockSignals(False)
+            product.refresh_options()
+        self.page.selection_changed(self, *roles)
+
+    def all_models_selected(self):
+        return self.models.topLevelItemCount() > 0 and all(
+            self.models.topLevelItem(index).checkState(0) == Qt.CheckState.Checked
+            for index in range(self.models.topLevelItemCount())
+        )
+
+    def update_select_all(self):
+        self.select_all.setEnabled(self.models.topLevelItemCount() > 0)
+        self.select_all.setText("取消全选" if self.all_models_selected() else "全选")
 
     def sync_model_checks(self):
         self.models.blockSignals(True)
@@ -269,6 +321,7 @@ class TargetPane(QWidget):
                 selected = included and product.models[model].isChecked()
                 child.setCheckState(0, Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
         self.models.blockSignals(False)
+        self.update_select_all()
 
     def update_model_tree(self):
         previous = self.models.currentItem()
@@ -277,6 +330,8 @@ class TargetPane(QWidget):
         self.models.clear()
         active = None
         for role, product in self.products.items():
+            if role == "toolbox":
+                continue
             parent = QTreeWidgetItem((PRODUCTS[role].removeprefix("OpenOcean-Field-"),))
             parent.setData(0, Qt.ItemDataRole.UserRole, (role, ""))
             self.models.addTopLevelItem(parent)
@@ -290,7 +345,7 @@ class TargetPane(QWidget):
             for model, box in product.models.items():
                 if model == "none":
                     continue
-                child = QTreeWidgetItem((box.text(),))
+                child = QTreeWidgetItem((MODEL_NAMES.get(model, box.text()),))
                 child.setData(0, Qt.ItemDataRole.UserRole, (role, model))
                 parent.addChild(child)
                 child.setCheckState(0, Qt.CheckState.Checked if included and box.isChecked() else Qt.CheckState.Unchecked)
@@ -302,7 +357,9 @@ class TargetPane(QWidget):
         if active:
             self.models.setCurrentItem(active)
             self.focus_model(active, None)
+        self.native_split.setVisible(self.models.topLevelItemCount() > 0)
         self.models.blockSignals(False)
+        self.update_select_all()
 
     def show_summary(self, text):
         self.summary.setText(text)
@@ -325,6 +382,7 @@ class TargetPane(QWidget):
         self.invalidate()
 
     def invalidate(self):
+        self.revision += 1
         if self.report:
             self.show_summary("配置已变更，请重新查询目标。")
         self.report = None
@@ -362,6 +420,8 @@ class TargetPane(QWidget):
             previous = self.editors.widget(0)
             self.editors.removeWidget(previous)
             previous.deleteLater()
+        while self.toolbox_layout.count():
+            self.toolbox_layout.takeAt(0).widget().deleteLater()
         self.products = {}
         for key in (*PATHS, *UCRT_PATHS, "msys", "visual_studio"):
             if key not in self.options:
@@ -386,7 +446,8 @@ class TargetPane(QWidget):
                 picker.environment.pop(key, None)
             if self.target == "msvc":
                 picker.environment["unsupported"] = {"wasm": "WASM 使用现有 Emscripten 构建入口。"}
-            picker.environment["docs"] = self.page.document_error()
+            picker.directory_settings.setVisible(self.page.options_toggle.isChecked())
+            self.page.options_toggle.toggled.connect(picker.directory_settings.setVisible)
             picker.remote_paths = self.target == "linux"
             build_path = PurePosixPath if picker.remote_paths else Path
             picker.records = {build_path(path): records for path, records in report["records"].get(role, {}).items()}
@@ -396,7 +457,11 @@ class TargetPane(QWidget):
                 presets = {**presets, **self.page.common_products.get(role, {})}
             picker.restore_preferences(presets, lambda *_args, key=role: self.page.selection_changed(self, key))
             self.products[role] = picker
-            self.editors.addWidget(picker)
+            if role == "toolbox":
+                self.toolbox_layout.addWidget(picker)
+            else:
+                self.editors.addWidget(picker)
+        self.toolbox_panel.setVisible("toolbox" in self.products)
         self.update_model_tree()
         self.refresh_modes()
         tools = report["tools"]
@@ -426,6 +491,8 @@ class TargetPane(QWidget):
             raise ValueError(f"请先查询 {TARGETS[self.target]}。")
         selected = []
         for role, widget in self.products.items():
+            if role == "toolbox":
+                continue
             row = widget.preferences()
             if not row["include"]:
                 continue
@@ -444,9 +511,26 @@ class TargetPane(QWidget):
                 elif len(matches) > 1:
                     raise ValueError("存在多个匹配的构建目录，请指定其中一个。\n" + "\n".join(map(str, matches)))
             selected.append(dict(role=role, components=row["components"], models=row["models"], linkage=row["linkage"],
-                                 device="cuda" if row["cuda"] else "cpu", docs=row["docs"], build=build, prefix=prefix,
+                                 device="cuda" if row["cuda"] else "cpu", docs=False, build=build, prefix=prefix,
                                  bundle="+".join(name for name in ("matlab", "python") if row.get(name + "_bundle"))))
         return selected
+
+    def integrations(self, only):
+        picker = self.products.get("toolbox")
+        if picker is None:
+            return []
+        preferences = picker.preferences()
+        if not preferences["include"]:
+            return []
+        errors = [reason for control, reason in picker.option_errors(only).items() if control.isChecked()]
+        if errors:
+            raise ValueError(PRODUCTS["toolbox"] + "\n" + "\n".join(errors))
+        return [choice for choice, selected in (
+            ("matlab-interface", "matlab" in preferences["components"]),
+            ("matlab", preferences["matlab_bundle"]),
+            ("python-wheel", "python" in preferences["components"]),
+            ("python", preferences["python_bundle"]),
+        ) if selected]
 
 
 class TargetsPage(QWidget):
@@ -459,34 +543,30 @@ class TargetsPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        self.steps = QStackedWidget()
-        self.steps.setObjectName("workSteps")
-        self.host_step = QWidget()
-        self.product_step = QWidget()
-        self.steps.addWidget(self.host_step)
-        self.steps.addWidget(self.product_step)
-        layout.addWidget(self.steps, 1)
-        hosts = QVBoxLayout(self.host_step)
-        products = QVBoxLayout(self.product_step)
-        for area in (hosts, products):
-            area.setContentsMargins(0, 0, 0, 0)
-            area.setSpacing(10)
-        host_settings = SettingsGroup("构建主机")
-        hosts.addWidget(host_settings)
-        self.host_pages = QStackedWidget()
-        hosts.addWidget(self.host_pages, 1)
-        self.host_group = QButtonGroup(self)
-        self.host_group.idClicked.connect(self.host_pages.setCurrentIndex)
+        content = QWidget()
+        self.content_scroll = scroll_area(content)
+        self.content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self.content_scroll, 1)
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 6, 0)
+        body.setSpacing(12)
+        host_settings = SettingsGroup()
+        body.addWidget(host_settings)
+        host_choices = QWidget()
+        choices = QHBoxLayout(host_choices)
+        choices.setContentsMargins(0, 0, 0, 0)
+        host_details = QVBoxLayout()
+        host_details.setContentsMargins(0, 0, 0, 0)
+        self.settings_host = ComboBox()
         self.tabs = QTabWidget()
         self.tabs.setObjectName("targetTabs")
-        products.addWidget(self.tabs, 1)
         approved = settings.get("enabled", ["ucrt64"])
         for index, (target, label) in enumerate(TARGETS.items()):
             row = QWidget()
             controls = QHBoxLayout(row)
             controls.setContentsMargins(0, 0, 0, 0)
             controls.setSpacing(12)
-            check = CheckBox()
+            check = CheckBox(label)
             check.setAccessibleName(f"加入本次构建 {TARGET_NAMES[target]}")
             check.setToolTip(check.accessibleName())
             check.setChecked(target in approved)
@@ -494,135 +574,155 @@ class TargetsPage(QWidget):
             self.enable[target] = check
             status = CaptionLabel("未查询")
             self.host_status[target] = status
-            status.setMinimumWidth(70)
+            status.setMinimumWidth(58)
             controls.addWidget(status)
-            configure = TransparentPushButton("配置主机")
-            configure.setCheckable(True)
-            setCustomStyleSheet(configure, "TransparentPushButton:checked { background: #d3e8ed; color: #105961; }", "")
-            controls.addWidget(configure)
-            icon = FluentIcon.CLOUD if target == "linux" else FluentIcon.DEVELOPER_TOOLS
-            host_settings.add_row(label, row, icon)
-            self.host_group.addButton(configure, index)
+            choices.addWidget(row)
+            self.settings_host.addItem(label)
             check.toggled.connect(lambda on, key=index: self.target_selected(key, on))
             pane = TargetPane(self, target, settings.get(target, {}))
             self.panes[target] = pane
-            host_scroll = QScrollArea(widgetResizable=True)
-            host_scroll.setObjectName("flatScroll")
-            host_scroll.setWidget(pane.host)
-            self.host_pages.addWidget(host_scroll)
-            scroll = QScrollArea(widgetResizable=True)
-            scroll.setObjectName("flatScroll")
-            scroll.setWidget(pane)
-            self.tabs.addTab(scroll, label)
-        selected = next((i for i, key in enumerate(TARGETS) if key in approved), 0)
-        self.host_group.button(selected).setChecked(True)
-        self.host_pages.setCurrentIndex(selected)
-        host_actions = QHBoxLayout()
-        hosts.addLayout(host_actions)
-        query = action("查询所选主机", primary=True)
+            host_details.addWidget(pane.host)
+            self.tabs.addTab(pane, label)
+        choices.addStretch()
+        query = action("重新查询")
         query.clicked.connect(self.query)
-        host_actions.addWidget(query)
+        choices.addWidget(query)
+        self.options_toggle = TogglePushButton("构建选项")
+        self.options_toggle.setToolTip("源码路径、工具链和构建命令")
+        choices.addWidget(self.options_toggle)
+        host_settings.add_row("构建主机", host_choices, wide=True)
+
+        self.options_panel = QWidget()
+        advanced_layout = QVBoxLayout(self.options_panel)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(10)
+        body.addWidget(self.options_panel)
+        self.options_panel.hide()
+        self.options_toggle.toggled.connect(self.options_panel.setVisible)
+        advanced = SettingsGroup()
+        advanced_layout.addWidget(advanced)
+        source_controls = QWidget()
+        source_actions = QHBoxLayout(source_controls)
+        source_actions.setContentsMargins(0, 0, 0, 0)
+        source_actions.addWidget(self.settings_host)
         sources = action("本机源码与分支")
         sources.clicked.connect(owner.show_sources)
-        host_actions.addWidget(sources)
+        source_actions.addWidget(sources)
         self.upload_button = action("上传到 Linux")
         self.upload_button.clicked.connect(self.upload)
-        host_actions.addWidget(self.upload_button)
-        host_actions.addStretch()
-        self.next_button = action("选择打包内容")
-        self.next_button.clicked.connect(lambda: self.show_step(1))
-        host_actions.addWidget(self.next_button)
+        source_actions.addWidget(self.upload_button)
+        self.command_button = action("查看终端命令")
+        self.command_button.clicked.connect(lambda: self.preview(plan_only=True))
+        source_actions.addWidget(self.command_button)
+        source_actions.addStretch()
+        advanced.add_row("主机配置", source_controls, wide=True)
 
-        owner.kind.setFixedWidth(235)
-        products.insertWidget(0, owner.kind, alignment=Qt.AlignmentFlag.AlignLeft)
-        setup = SettingsGroup("主机与工具链")
-        products.insertWidget(1, setup)
-        host_control = QWidget()
-        host_actions = QHBoxLayout(host_control)
-        host_actions.setContentsMargins(0, 0, 0, 0)
-        self.product_hosts = QLabel()
-        host_actions.addWidget(self.product_hosts)
-        change_host = action("修改主机")
-        change_host.clicked.connect(lambda: self.show_step(0))
-        host_actions.addWidget(change_host)
-        setup.add_row("构建主机", host_control, FluentIcon.HOME)
         config_control = QWidget()
         build_form = QHBoxLayout(config_control)
         build_form.setContentsMargins(0, 0, 0, 0)
+        build_form.addWidget(owner.kind)
         build_form.addWidget(owner.config)
         build_form.addWidget(owner.jobs)
         build_form.addWidget(QLabel("线程"))
-        setup.add_row("构建配置", config_control, FluentIcon.SETTING)
+        self.sync_button = action("同步当前产品选择")
+        self.sync_button.clicked.connect(self.copy_selection)
+        build_form.addWidget(self.sync_button)
+        build_form.addStretch()
+        advanced.add_row("构建配置", config_control, wide=True)
+        advanced.add_row("基础包目录", owner.output, wide=True)
+        advanced_layout.addLayout(host_details)
+        self.settings_host.setCurrentIndex(next((i for i, key in enumerate(TARGETS) if key in approved), 0))
+        self.settings_host.currentIndexChanged.connect(self.show_host_settings)
+        self.show_host_settings(self.settings_host.currentIndex())
 
-        destination = SettingsGroup()
-        output_control = QWidget()
-        output_form = QHBoxLayout(output_control)
-        output_form.setContentsMargins(0, 0, 0, 0)
-        output_form.addWidget(owner.output, 1)
-        self.preview_button = action("预览构建计划", primary=True)
-        self.preview_button.clicked.connect(self.preview)
-        output_form.addWidget(self.preview_button)
-        destination.add_row("分发目录", output_control, FluentIcon.FOLDER, wide=True)
-        product_actions = QWidget()
-        actions = QHBoxLayout(product_actions)
-        actions.setContentsMargins(0, 0, 0, 0)
-        self.release_version = LineEdit()
-        self.release_version.setMaximumWidth(200)
-        self.release_version.setPlaceholderText("可选，例如 3.1.0")
-        self.release_version.setToolTip("按版本归档整批产物。留空使用默认分发目录。")
-        saved_version = settings.get("release_version")
-        if isinstance(saved_version, str):
-            self.release_version.setText(saved_version)
-        self.release_version.textChanged.connect(self.release_version_changed)
-        actions.addWidget(self.release_version, 1)
-        sync = action("同步当前产品选择")
-        sync.clicked.connect(self.copy_selection)
-        actions.addWidget(sync)
-        destination.add_row("分发版本号", product_actions, FluentIcon.TAG)
-        products.addWidget(destination)
+        self.host_note = QLabel(wordWrap=True)
+        self.host_note.setObjectName("componentAvailability")
+        body.addWidget(self.host_note)
+        self.model_view = QStackedWidget()
+        self.model_view.setMinimumHeight(260)
+        self.model_view.addWidget(self.tabs)
+        self.waiting_for_models = QWidget()
+        empty_layout = QVBoxLayout(self.waiting_for_models)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        waiting, waiting_layout = card("模型与组件")
+        empty_layout.addWidget(waiting)
+        empty_layout.addStretch()
+        self.empty_models = QLabel(wordWrap=True)
+        waiting_layout.addWidget(self.empty_models)
+        self.query_progress = IndeterminateProgressBar(start=False)
+        self.query_progress.setMaximumWidth(320)
+        self.query_progress.setAccessibleName("查询构建主机")
+        waiting_layout.addWidget(self.query_progress)
+        self.model_view.addWidget(self.waiting_for_models)
+        body.addWidget(self.model_view, 1)
+        self.build_button = action("构建基础包", primary=True)
+        self.build_button.clicked.connect(lambda: self.preview())
+        layout.addWidget(self.build_button, alignment=Qt.AlignmentFlag.AlignRight)
+        self.start_when_ready = False
+        self.query_timer = QTimer(self, singleShot=True, interval=220)
+        self.query_timer.timeout.connect(lambda: self.query(missing_only=True))
         self.owner.kind.currentItemChanged.connect(self.refresh_modes)
         self.owner.config.currentIndexChanged.connect(self.refresh_modes)
-        self.show_step(0)
-        self.refresh_steps()
         self.refresh_modes()
+
+    def show_host_settings(self, index):
+        for offset, pane in enumerate(self.panes.values()):
+            pane.host.setVisible(index == offset)
 
     def target_selected(self, index, checked):
         if checked:
-            self.host_group.button(index).setChecked(True)
-            self.host_pages.setCurrentIndex(index)
+            self.settings_host.setCurrentIndex(index)
+            self.queue_query()
+        elif self.settings_host.currentIndex() == index:
+            active = next((offset for offset, key in enumerate(TARGETS) if self.enable[key].isChecked()), index)
+            self.settings_host.setCurrentIndex(active)
         self.refresh_steps()
         self.owner.schedule_save()
 
     def refresh_steps(self):
         enabled = self.enabled()
         available = bool(enabled) and all(self.panes[key].report and self.panes[key].products for key in enabled)
-        self.next_button.setEnabled(available)
-        product_route = self.owner.section_nav.buttons.get("products")
-        if product_route:
-            product_route.setEnabled(available)
-        self.preview_button.setEnabled(available)
+        self.build_button.setEnabled(available)
+        self.command_button.setEnabled(available)
+        self.sync_button.setVisible(len(enabled) > 1)
         self.upload_button.setEnabled("linux" in enabled and self.owner.kind.currentRouteKey() != "package-only")
         for key, pane in self.panes.items():
             report = pane.report or {}
+            pane.shared_bar.setVisible(len(enabled) > 1)
             pane.cuda_prepare.setEnabled(key in enabled and self.owner.kind.currentRouteKey() != "package-only"
                                          and report.get("cuda_can_prepare", False)
                                          and not pane.options["cuda"].currentText().strip())
         for index, key in enumerate(TARGETS):
-            self.tabs.setTabEnabled(index, key in enabled and bool(self.panes[key].report))
-        if not available and self.steps.currentIndex() == 1:
-            self.show_step(0)
+            pane = self.panes[key]
+            self.tabs.setTabVisible(index, key in enabled)
+            self.tabs.setTabEnabled(index, key in enabled and bool(pane.report and pane.products))
+        first = next((index for index in range(self.tabs.count()) if self.tabs.isTabEnabled(index)), None)
+        if first is not None and not self.tabs.isTabEnabled(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(first)
+        self.model_view.setCurrentWidget(self.tabs if first is not None else self.waiting_for_models)
         for key, pane in self.panes.items():
             self.host_status[key].setText(pane.query_status)
-        self.product_hosts.setText(" + ".join(TARGET_NAMES[key] for key in enabled))
+        issues = [f"{TARGET_NAMES[key]}　{pane.query_error}"
+                  for key in enabled if (pane := self.panes[key]).query_status == "查询失败"]
+        issues.extend(f"{TARGET_NAMES[key]}　工作区内没有可构建的模型库，请检查构建选项中的源码路径。"
+                      for key in enabled if self.panes[key].report and not self.panes[key].products)
+        querying = any(self.panes[key].query_status == "查询中" for key in enabled)
+        pending = "正在确认主机和构建工具。" if querying else "等待查询主机。"
+        message = "\n".join(issues) or (pending if enabled else "请选择构建主机。")
+        self.empty_models.setText(message)
+        self.host_note.setText(message)
+        self.host_note.setVisible(first is not None and not available)
+        show_progress = querying and first is None
+        self.query_progress.setVisible(show_progress)
+        if show_progress and not self.query_progress.isStarted():
+            self.query_progress.start()
+        elif not show_progress and self.query_progress.isStarted():
+            self.query_progress.stop()
         self.refresh_summary()
 
-    def show_step(self, index):
-        if index == 1 and not self.next_button.isEnabled():
-            return
-        active_host = self.host_pages.currentIndex()
-        if index == 1 and self.tabs.isTabEnabled(active_host):
-            self.tabs.setCurrentIndex(active_host)
-        self.steps.setCurrentIndex(index)
+    def queue_query(self, *_):
+        if self.enabled():
+            self.query_timer.start()
 
     def refresh_modes(self):
         self.owner.jobs.setEnabled(self.owner.kind.currentRouteKey() != "package-only")
@@ -632,12 +732,7 @@ class TargetsPage(QWidget):
 
     def preferences(self):
         return {**{key: pane.values() for key, pane in self.panes.items()}, "common": self.common_products,
-                "enabled": self.enabled(), "release_version": self.release_version.text().strip()}
-
-    def release_version_changed(self):
-        self.owner.schedule_save()
-        if self.owner.plan and any(task["kind"] == "batch-publish" for task in self.owner.plan[1]):
-            self.owner.clear_preview()
+                "enabled": self.enabled()}
 
     def local_sources(self):
         return {role: str(row.path) for role, row in self.owner.current_sources().items() if row.status == "ready"}
@@ -648,9 +743,6 @@ class TargetsPage(QWidget):
         self.owner.docs_workspace.suggest(self.owner.workspace.path())
         if self.owner.source_dialog.isVisible():
             self.owner.refresh_sources()
-
-    def document_error(self):
-        return "" if "toolbox" in self.local_sources() else "需要本机 Toolbox 文档源码。"
 
     def configuration(self, key):
         pane = self.panes[key]
@@ -690,8 +782,7 @@ class TargetsPage(QWidget):
             for role, pick in picks.items():
                 if not pick["include"]:
                     continue
-                models = {"ram": "RAM", "ramgeo": "RAMGeo", "rams": "RAMS"}
-                chosen_models = ", ".join(models.get(model, model) for model in pick["models"] if model != "none")
+                chosen_models = ", ".join(MODEL_NAMES.get(model, model) for model in pick["models"] if model != "none")
                 linkages = " + ".join(LABELS[kind] for kind in pick["linkage"] if kind in LABELS)
                 product = chosen_models or PRODUCTS[role]
                 if linkages:
@@ -706,38 +797,40 @@ class TargetsPage(QWidget):
         return hosts + "\n\n" + ("\n\n".join(lines) if lines else "尚未选择产物。")
 
     def refresh_summary(self):
+        if hasattr(self, "build_button"):
+            only = self.owner.kind.currentRouteKey() == "package-only"
+            integrates = any(picker.preferences()["include"]
+                             for key in self.enabled() if (picker := self.panes[key].products.get("toolbox")))
+            self.build_button.setText(("组装已登记产物" if only else "执行构建与打包") if integrates
+                                      else ("重打基础包" if only else "构建基础包"))
         if hasattr(self.owner, "summary_text"):
             self.owner.refresh_build_summary()
 
-    def query(self):
-        keys = self.enabled()
+    def query(self, *, missing_only=False):
+        keys = [key for key in self.enabled() if not missing_only or self.panes[key].report is None]
         if not keys:
-            self.owner.alert("请选择构建目标。")
+            if not missing_only:
+                self.owner.alert("请选择构建目标。")
             return
         if getattr(self.owner, "querying", False) or self.owner.process.state() != QProcess.ProcessState.NotRunning:
-            self.owner.activity("主机查询", "已有查询或执行正在进行。")
             return
         configurations = {key: self.configuration(key) for key in keys}
-        for key, (_, connection) in configurations.items():
-            if connection:
-                try:
-                    endpoint(connection)
-                except ValueError as error:
-                    self.owner.alert(str(error))
-                    return
+        revisions = {key: self.panes[key].revision for key in keys}
+        for key in keys:
             self.panes[key].report = None
             self.panes[key].query_status = "查询中"
             self.panes[key].show_summary("正在查询…")
         self.refresh_steps()
-        self.host_step.setEnabled(False)
 
         def inspect_all():
             result = {}
             for key, (build, connection) in configurations.items():
-                label = endpoint(connection)[2] if connection else TARGETS[key]
+                label = TARGETS[key]
                 machine = None
-                self.owner.activity("主机查询", f"{label}  开始读取构建环境")
                 try:
+                    if connection:
+                        label = endpoint(connection)[2]
+                    self.owner.activity("主机查询", f"{label}  开始读取构建环境")
                     if connection:
                         bootstrap = LinuxTarget({**connection, "release": "/"})
                         machine = bootstrap.discover({**build, "release": connection["release"]})
@@ -776,10 +869,11 @@ class TargetsPage(QWidget):
                             reason = errors.get(name)
                             if reason:
                                 self.owner.activity("选项受限", f"{label} · {PRODUCTS[role]}  {reason}")
-                    result[key] = build, connection, info, machine, ""
+                    result[key] = build, connection, info, machine, "", revisions[key]
                 except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     self.owner.activity("查询失败", f"{label}  {error}")
-                    result[key] = build, connection, None, machine, str(error)
+                    details = str(error) or type(error).__name__
+                    result[key] = build, connection, None, machine, details, revisions[key]
             return result
 
         self.owner.background("target-inspect", inspect_all)
@@ -799,8 +893,10 @@ class TargetsPage(QWidget):
             if connection else prepare_target_cuda(build)))
 
     def update_reports(self, reports):
-        for key, (build, connection, info, machine, error) in reports.items():
+        for key, (build, connection, info, machine, error, revision) in reports.items():
             pane = self.panes[key]
+            if pane.revision != revision:
+                continue
             if key == "linux":
                 for name, value in (("workspace", build["workspace"]), ("work", build["work"]),
                                     ("release", connection["release"])):
@@ -814,6 +910,7 @@ class TargetsPage(QWidget):
             if error:
                 pane.report = None
                 pane.query_status = "查询失败"
+                pane.query_error = error
                 details = [error]
                 if machine:
                     details.insert(0, f"{machine['hostname']}  {machine['system']} {machine['architecture']}")
@@ -821,11 +918,11 @@ class TargetsPage(QWidget):
                 pane.show_summary("\n".join(details))
             else:
                 pane.display(info)
-        self.host_step.setEnabled(True)
         self.refresh_steps()
         self.owner.schedule_save()
-        self.owner.message.setText("查询完成。可以选择打包内容。" if self.next_button.isEnabled() else
-                                   "请查看主机查询结果，处理未就绪的主机。")
+        self.owner.message.clear()
+        if any(self.panes[key].query_status in ("待查询", "未查询") for key in self.enabled()):
+            self.queue_query()
 
     def copy_selection(self):
         pane = self.panes[list(TARGETS)[self.tabs.currentIndex()]]
@@ -852,7 +949,7 @@ class TargetsPage(QWidget):
                 continue
             values = self.common_products[role]
             controls = {picker.include: values.get("include", False), picker.cuda: values.get("cuda", False),
-                        picker.docs: values.get("docs", False), picker.matlab_bundle: values.get("matlab_bundle", False),
+                        picker.matlab_bundle: values.get("matlab_bundle", False),
                         picker.python_bundle: values.get("python_bundle", False)}
             for name in ("components", "models", "linkage"):
                 if name in values:
@@ -866,16 +963,17 @@ class TargetsPage(QWidget):
         self.owner.schedule_save()
         self.refresh_summary()
 
-    def selection_changed(self, pane, role):
+    def selection_changed(self, pane, *roles):
         pane.sync_model_checks()
         if self.owner.plan and any(task["kind"] == "batch-publish" for task in self.owner.plan[1]):
             self.owner.clear_preview()
-        if pane.shared.isChecked() and role in pane.products:
-            self.common_products[role] = {key: value for key, value in pane.products[role].preferences().items()
-                                          if key not in ("build_dir", "prefix")}
+        if pane.shared.isChecked():
+            for role in roles:
+                self.common_products[role] = {key: value for key, value in pane.products[role].preferences().items()
+                                              if key not in ("build_dir", "prefix")}
             for other in self.panes.values():
                 if other is not pane and other.shared.isChecked():
-                    self.apply_common(other, (role,))
+                    self.apply_common(other, roles)
         self.owner.schedule_save()
         self.refresh_summary()
 
@@ -911,9 +1009,9 @@ class TargetsPage(QWidget):
         pane.upload_release.setChecked(pane.report is None)
         pane.upload_location.setText(f"{label}\n{build['work']}/snapshots/")
         pane.upload_review.show()
-        self.host_group.button(2).setChecked(True)
-        self.host_pages.setCurrentIndex(2)
-        self.host_pages.currentWidget().ensureWidgetVisible(pane.upload_review)
+        self.options_toggle.setChecked(True)
+        self.settings_host.setCurrentIndex(2)
+        QTimer.singleShot(0, lambda: self.content_scroll.ensureWidgetVisible(pane.upload_review))
 
     def confirm_upload(self):
         pane = self.panes["linux"]
@@ -952,7 +1050,7 @@ class TargetsPage(QWidget):
         self.enable["linux"].setChecked(True)
         self.query()
 
-    def preview(self):
+    def preview(self, *, plan_only=False):
         from .local_python import python_selected
 
         if not self.owner.clear_preview():
@@ -961,24 +1059,32 @@ class TargetsPage(QWidget):
             targets = {}
             for key in self.enabled():
                 build, connection = self.configuration(key)
-                build["products"] = self.panes[key].selections(build["package_only"], build["configuration"])
-                if build["products"]:
+                pane = self.panes[key]
+                build["products"] = pane.selections(build["package_only"], build["configuration"])
+                build["integrations"] = pane.integrations(build["package_only"])
+                if build["integrations"]:
+                    preferences = pane.products["toolbox"].preferences()
+                    build["integration_paths"] = {key: preferences[key] for key in ("build_dir", "prefix")
+                                                  if preferences[key]}
+                if build["products"] or build["integrations"]:
                     targets[key] = dict(build=build, connection=connection,
                                         download=key != "linux" or self.panes[key].download.isChecked())
             output = self.owner.output.path()
             if not output:
                 raise ValueError("请选择分发目录。")
-            docs = dict(repositories=self.local_sources(), python=str(self.owner.doc_python.path() or ""),
-                        figures=str(self.owner.figures.path() or ""), work=str(self.owner.default_work))
+            if not targets:
+                raise ValueError("请勾选需要构建的模型和组件。")
         except (OSError, ValueError) as error:
             self.owner.alert(str(error))
             return
-        document = dict(output=str(output), targets=targets, docs=docs,
-                        release_version=self.release_version.text().strip())
+        self.start_when_ready = not plan_only
+        document = dict(output=str(output), targets=targets)
         if any(python_selected(target["build"]) and not target["build"]["package_only"] for target in targets.values()):
-            self.owner.background("target-python-plan", lambda: (document, python_plans(document)))
+            started = self.owner.background("target-python-plan", lambda: (document, python_plans(document)))
         else:
-            self.owner.background("target-plan", lambda: prepare_batch(document))
+            started = self.owner.background("target-plan", lambda: prepare_batch(document))
+        if started and self.start_when_ready:
+            self.owner.set_build_controls_enabled(False)
 
     def python_plan_done(self, document, plans):
         pending = {key: plan for key, plan in plans.items() if plan["status"] == "install"}
@@ -1008,7 +1114,9 @@ class TargetsPage(QWidget):
             buttons.rejected.connect(dialog.reject)
             layout.addWidget(buttons)
             if dialog.exec() != QDialog.DialogCode.Accepted:
-                self.owner.message.setText("已返回打包选项。")
+                self.start_when_ready = False
+                self.owner.set_build_controls_enabled(True)
+                self.owner.message.clear()
                 return
             self.owner.background("target-python-install", lambda: apply_python_plans(
                 document, plans, install=True, activity=self.owner.activity))

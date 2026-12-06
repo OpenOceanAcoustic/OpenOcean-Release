@@ -581,7 +581,55 @@ def reuse_windows_build(cmake, req, windows):
     return replace(req, build=build, prefix=prefix)
 
 
-def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
+def reusable_request(cmake, original, attached, windows):
+    from .local_integration import files_present, python_tag
+    from .local_snapshot import source_stamp
+
+    canonical, nodes, _ = describe(cmake, original)
+    for candidate in (attached, original):
+        try:
+            req = replace(candidate, package_only=True)
+            if candidate is original and windows:
+                req = reuse_windows_build(cmake, req, windows)
+            receipt = read_json(req.build / "release-source.json")
+            if (req.components != ("matlab",) or req.role != "toolbox") and receipt.get("sdk", "") != str(req.sdk or ""):
+                continue
+            if receipt.get("source") != source_stamp(req.source):
+                continue
+            check_records(req, nodes, canonical)
+            records = [read_json((req.build if kind == "none" or flat_record(req) else req.build / kind)
+                                 / "dist-record.json") for kind, *_ in nodes]
+            if "python" in req.components:
+                tags = {(record["python"]["implementation"], record["python"]["platform"])
+                        for record in records if record.get("python")}
+                if tags != {python_tag(req.python)}:
+                    continue
+            if all(files_present(record) for record in records):
+                return req
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def reusable_dependency_package(cmake, req, records):
+    if req.linkage != ("shared",) or req.custom_build or req.custom_prefix:
+        return None
+    for path in dict.fromkeys(records):
+        record = read_json(Path(path))
+        build = Path(record["build"])
+        base = build.parent if build.name == "shared" else build
+        prefix = Path(record["prefix"])
+        receipt = read_json(base / "release-source.json") if (base / "release-source.json").is_file() else {}
+        sdk = Path(receipt["sdk"]) if receipt.get("sdk") else None
+        candidate = replace(req, build=base, prefix=prefix.parent if prefix.name == "shared" else prefix, sdk=sdk)
+        if found := reusable_request(cmake, candidate, candidate, None):
+            return found
+    return None
+
+
+def local_plan(msys: Path | None, requests, run: Path, work: Path, sources, *, integrations=None, integration_output=None):
+    from .local_integration import assembly_tasks, reusable_dependencies
+
     cmake = build_cmake(msys)
     windows = managed_work(work, requests[0].host)
     resolved = {}
@@ -594,7 +642,14 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
         if windows and req.package_only:
             req = reuse_windows_build(cmake, req, windows)
         req, nodes, needs, caps = prepare_request(cmake, msys, req)
-        req, build_sdk = resolve_sdk(cmake, msys, req, needs, candidates)
+        if integrations is not None and not req.package_only and req.role != "toolbox" and windows:
+            req = reusable_request(cmake, req, req, windows) or req
+        try:
+            req, build_sdk = resolve_sdk(cmake, msys, req, needs, candidates)
+        except ValueError:
+            if not (integrations and req.role == "toolbox" and req.bundle and req.package_only and not req.sdk):
+                raise
+            build_sdk = True
         check_build_environment(cmake, msys, req, nodes, caps)
         resolved[req.role] = req
         selections[req.role] = nodes
@@ -609,16 +664,11 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
                         raise ValueError("同一配置的 Core SDK 和 provider 需要同一个 Python 解释器。")
                     requirements[key] = accumulated, req.python
                 pending[req.role].append(key)
-    source_roles = dict.fromkeys("core" if role == "runner" else role for _, _, role in requirements)
-    missing = [role for role in source_roles if not sources.get(role)]
-    if missing:
-        raise MissingSources(missing)
-
     sdk_roots = {}
     for config, _, _ in requirements:
         if config in sdk_roots:
             continue
-        profile = [(kind, role, sources["core" if role == "runner" else role], tuple(sorted(components)), python)
+        profile = [(kind, role, sources.get("core" if role == "runner" else role), tuple(sorted(components)), python)
                    for (cfg, kind, role), (components, python) in sorted(requirements.items()) if cfg == config]
         includes = tuple(sorted(str(resolved[name].dependencies) for name, keys in pending.items()
                                 if any(key[0] == config for key in keys)))
@@ -627,6 +677,34 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
     dependency_names = {}
     fulfilled = set()
     jobs = []
+    reused = {}
+    seed = ""
+    if integrations and (toolbox := resolved.get("toolbox")) and toolbox.bundle and pending.get("toolbox"):
+        keys = pending["toolbox"]
+        required = {key: requirements[key] for key in keys}
+        reused = reusable_dependencies(msys, toolbox, sources, work, required)
+        if toolbox.package_only and set(required) - reused.keys():
+            missing = dict.fromkeys(key[2] for key in required if key not in reused)
+            raise ValueError("仅打包缺少匹配的集成构件：" + "、".join(missing))
+        if reused:
+            config = toolbox.configuration
+            records = tuple(dict.fromkeys(reused.values()))
+            roots = {Path(path).parent.parent for path in records}
+            if len(roots) == 1 and not {key for key in requirements if key[0] == config} - reused.keys():
+                installed = next(iter(roots))
+                sdk_roots[config] = installed.parent if installed.name == "shared" else installed
+            else:
+                prefix = sdk_roots[config].with_name(slot("integration", run, config))
+                sdk_roots[config] = prefix
+                seed = "reuse-toolbox-sdk"
+                jobs.append(dict(name=seed, kind="sdk-stage", cwd=str(toolbox.source), host=toolbox.host,
+                                 output=str(run / seed), prefix=str(prefix), records=list(records),
+                                 build_lock=str(windows / ".lock")))
+                dependency_names.update(dict.fromkeys(reused, seed))
+    source_roles = dict.fromkeys("core" if role == "runner" else role
+                                 for config, kind, role in requirements if (config, kind, role) not in reused)
+    if missing := [role for role in source_roles if not sources.get(role)]:
+        raise MissingSources(missing)
 
     def attach_paths(req, nodes):
         if not windows or req.package_only or req.custom_build and req.custom_prefix:
@@ -641,6 +719,8 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
         return {"core": 0, "runner": 2}.get(key[2], 1)
 
     for key in sorted(requirements, key=stage):
+        if key in reused:
+            continue
         config, kind, role = key
         components, python = requirements[key]
         source_role = "core" if role == "runner" else role
@@ -670,9 +750,12 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
         else:
             name = f"sdk-{config}-{kind}-{role}"
         task = build_task(msys, req, run, name, windows)
-        task["requires"] = [dependency_names[previous] for previous in dependency_names
-                            if previous[:2] == key[:2] and stage(previous) < stage(key)
-                            and (role == "runner" or previous[2] == "core")]
+        task["requires"] = list(dict.fromkeys(
+            dependency_names[previous] for previous in dependency_names
+            if previous[:2] == key[:2] and stage(previous) < stage(key)
+            and (role == "runner" or previous[2] == "core")))
+        if seed and config == toolbox.configuration and kind == "shared" and seed not in task["requires"]:
+            task["requires"].insert(0, seed)
         dependency_names[key] = name
         jobs.append(task)
 
@@ -682,8 +765,32 @@ def local_plan(msys: Path | None, requests, run: Path, work: Path, sources):
         keys = pending.get(req.role, ())
         if keys:
             req = replace(req, sdk=sdk_roots[req.configuration])
-        task = build_task(msys, attach_paths(req, selections[req.role]), run, req.role, windows)
-        task["requires"] = [dependency_names[key] for key in keys]
+        required = list(dict.fromkeys(dependency_names[key] for key in keys if key in dependency_names))
+        if integrations and req.role == "toolbox":
+            if not req.package_only:
+                attached = attach_paths(req, selections[req.role])
+                existing = reusable_request(cmake, req, attached, windows)
+                if existing:
+                    req = existing
+                else:
+                    req = attached
+                    prepare = build_task(msys, replace(req, package=False, bundle=""), run, "toolbox-interface", windows)
+                    prepare["requires"] = required
+                    jobs.append(prepare)
+                    required = [prepare["name"]]
+            assembly = assembly_tasks(msys, req, integration_output, "toolbox", windows, integrations, required)
+            for task in assembly:
+                task["reused_records"] = sorted(set(reused.values()))
+            jobs.extend(assembly)
+            continue
+        attached = attach_paths(req, selections[req.role])
+        if integrations is not None and not req.package_only:
+            records = (path for (cfg, _, role), path in reused.items()
+                       if cfg == req.configuration and (role == req.role or role == "runner" and req.role == "core"))
+            attached = (reusable_dependency_package(cmake, req, records)
+                        or reusable_request(cmake, req, attached, windows) or attached)
+        task = build_task(msys, attached, run, req.role, windows)
+        task["requires"] = required
         jobs.append(task)
     return jobs
 
@@ -743,7 +850,7 @@ def release_docs_task(products, repositories, figures, python, run, work, only):
     if not generator.is_file() or not (toolbox / "tools/release_doc_scope.py").is_file():
         raise ValueError(f"当前 Toolbox 源码缺少按需文档生成器：{toolbox}")
     if not python or not python.is_file():
-        raise ValueError("生成或复用分发文档需要本机 Python。请选择「离线文档」中的 Python。")
+        raise ValueError("生成或复用分发文档需要有效的本机 Python 路径。")
     if figures and not only and not (figures / "manifest.json").is_file():
         raise ValueError(f"图件目录缺少 manifest.json：{figures}")
     output = run / "docs"

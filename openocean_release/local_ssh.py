@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from .local_build import external_options, read_json, save_json
+from .local_build import BUNDLE_MODELS, external_options, read_json, save_json
 
 
 TERMINAL = {"succeeded", "failed", "cancelled", "skipped"}
@@ -242,10 +242,20 @@ def package_entry(root, task):
         metadata.update({key: row[key] for key in metadata if key in row})
         files.append({**metadata, "path": (output / path.relative_to(physical)).relative_to(root).as_posix(),
                       "size": row["size"]})
-    return dict(task=task["name"], role=task["role"], host=data["host"], scope=published_doc_product(task),
-                manifest=(output / manifest.relative_to(physical)).relative_to(root).as_posix(), packages=files,
-                documents=task.get("package_docs", False), package_only=task.get("package_only", False),
-                source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}))
+    entry = dict(task=task["name"], role=task["role"], host=data["host"], scope=published_doc_product(task),
+                 manifest=(output / manifest.relative_to(physical)).relative_to(root).as_posix(), packages=files,
+                 documents=task.get("package_docs", False), package_only=task.get("package_only", False),
+                 source=task.get("source_snapshot"), revisions=sorted({row["revision"] for row in data["builds"]}))
+    if integration := task.get("integration"):
+        sdk = Path(task["sdk"]) if task.get("sdk") else None
+        if sdk and (sdk / "shared/.openocean-build").is_dir():
+            sdk /= "shared"
+        inputs = ([read_json(sdk / ".openocean-build" / f"{role}.dist.json") for role in ("core", *BUNDLE_MODELS)]
+                  if sdk and task["selection"]["bundle"] else [])
+        entry["integration"] = integration
+        entry["inputs"] = [dict(role=row["role"], version=row["version"], revision=row["revision"],
+                                prefix=row["prefix"]) for row in inputs]
+    return entry
 
 
 def completed_packages(root, plan, summary):

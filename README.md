@@ -44,16 +44,13 @@ plan = ReleasePlan().existing_release("2026.9.26.1").publish(True)
 
 解压 Windows 便携包后双击 `OpenOcean-Release.exe`。从源码可执行 `python main.py gui`，需要先安装 `.[gui]`。
 
-左侧图标栏切换「构建与打包」「发版整理」「离线文档」和「任务中心」。构建页顶部切换主机，左侧模型树负责勾选库与模型，右侧设置组件、Static／Shared 和 CUDA。预览和执行结果使用同一张产物表，日志留在任务中心。界面使用 [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/PySide6)，许可证随便携包附带。对外分发适用[上游许可条款](https://qfluentwidgets.com/pages/about/#license)。
+左侧可切换「创建交付」和「任务与日志」。界面使用 PySide6-Fluent-Widgets，许可证随便携包附带。[上游项目](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/PySide6) · [许可条款](https://qfluentwidgets.com/pages/about/#license)
 
-1. 在「构建与打包」勾选本机 UCRT64、本机 MSVC 或 Linux 主机。Linux 主机可选择 SSH 配置别名、IP 地址或主机名，或 Windows 上已安装的 WSL 发行版。SSH 使用本机 OpenSSH 的密钥或代理，首次连接需先信任服务器主机密钥。WSL 直接用 `wsl.exe` 执行，使用发行版默认用户和 Linux 路径。
-2. 点「查询所选主机」。Release 读取系统、工具链、源码、Python、SDK 和登记产物。每台主机的「显示路径与依赖」默认展开，可以手动收起。需要指定本机库路径、选择远端分支或克隆缺失的库时，打开「本机源码与分支」。SSH 端缺源码或缺 Release 时，可确认后上传到独立目录。
-3. 点「选择打包内容」。为每台主机选择库、模型、组件、链接方式，指定分发目录，再预览构建计划。仅选 RAMGeo Standalone 时只需 PE。选择 FieldCore 接入时，Release 先从 Core 源码构建所需的 FieldCore SDK，同配置沿用增量构建目录。
-4. 「任务中心」的「过程日志」显示连接、环境检查和进度，「终端日志」显示编译、安装和打包的完整输出，「分发产物」可以打开文件或下载 Linux 包。批次目录中的 `workflow.log` 和 `build.log` 可分别查看。
+1. 选择「从源码构建」时，勾选 UCRT64、MSVC 或 Linux 主机。Release 查询主机后显示可用的模型和组件。Linux 的 SSH、WSL 连接和源码路径在「构建选项」里配置。源码克隆、上传和依赖安装各自需要确认。
+2. 在「库与模型」设置原生产物，在「Toolbox 集成打包」单独选择接口 ZIP、完整 `.mltbx`、Toolbox wheel 或 Python 套件。两类产物可以同批执行，结束后自动进入交付预览。已有成品时，也可以选「复用已有基础包」并导入已有分发清单。
+3. 在交付预览选择成品、版本号、输出目录和交付方式。按需勾选离线文档，再点「生成交付包」。只需要 SDK 或 CLI 时，可直接打开对应的基础包。
 
-在执行预览中可点「复制终端命令」。Release 保存本批的 `plan.json`，并复制 PowerShell 可直接执行的命令。「开始执行」也调用同一个 `local execute` 入口。每批有独立的输出目录，`run.json` 记录任务、源码与产物，`build.log` 保留完整日志。
-
-在「分发目录」下可填本批的「分发版本号」，例如 `3.1.0`。产物归档到 `v3.1.0/run-…/`，同一版本的多批构建各用独立目录。版本号显示在预览与构建日志中，并写入 `manifest.json` 的 `release_version`。各库的 SDK、wheel 等仍沿用源码中的版本。留空时使用原来的批次目录。`local batch` 的配置也可指定 `release_version`。
+「任务与日志」保留环境查询、完整终端输出和基础包路径。从「构建选项」可查看及复制 `local execute` 命令。构建批次分别保存 `plan.json`、`run.json`、`workflow.log` 和 `build.log`。交付版本在最终预览中填写，原库版本随清单记录。`local batch` 配置仍支持 `release_version`。
 
 ### Field、Toolbox 与 Release
 
@@ -63,13 +60,13 @@ plan = ReleasePlan().existing_release("2026.9.26.1").publish(True)
 | Toolbox | 提供 MATLAB/Python 调用入口、公开算例和统一网页骨架。通用和特化算例均在 Toolbox 登记。 |
 | Release | 从源码构建或导入基础包。按实际选中的文件限定文档、图件和验收，再组装正式版本目录或跨平台 ZIP。 |
 
-模型 TUI 的产物可以单独使用，也可以在「发版整理」导入作为正式交付的输入。
+模型 TUI 的产物可以单独使用，也可以在「创建交付」导入作为正式交付的输入。
 离线文档和验收由 Release 选择。文档的配置与启动、模型与 API、算例和公共契约四个入口
 在完整版与精简版中共用，包范围控制模型卡片、语言、下载和图件。
 
 ### 整理本地发版
 
-在「发版整理」导入单库 TUI 或 Release 批次的 `manifest.json`，也可从「分发产物」点「加入发版整理」。填版本并预览后，可保持各包分开，或合成一个跨平台 ZIP。版本目录先分 `windows/` 和 `linux/`，再分 UCRT64、MSVC 或 Linux 编译器和架构，子目录区分 CLI、C、C++ 和 wheel。WASM 与共享离线文档各有独立入口。
+交付预览会随成品勾选和设置自动刷新。可保持各包分开，或合成一个跨平台 ZIP。版本目录先分 `windows/` 和 `linux/`，再分 UCRT64、MSVC 或 Linux 编译器和架构，子目录区分 CLI、C、C++ 和 wheel。WASM 与共享离线文档各有独立入口。
 
 ```powershell
 python main.py local organize --manifest "D:\RayMode\manifest.json" --manifest "D:\LinuxBatch\manifest.json" `
@@ -86,8 +83,8 @@ python main.py local organize --manifest "D:\RayMode\manifest.json" --manifest "
 
 #### MATLAB 专用交付
 
-在「发版整理」导入含完整 `.mltbx` 的分发清单，勾选一个安装包，再选择「MATLAB 交付」。
-Release 读取「离线文档」中设置的源码工作区、文档 Python 和可选图件目录。Toolbox 源码可在「本机源码与分支」中覆盖。
+导入含完整 `.mltbx` 的分发清单，选择「MATLAB 交付」，保留一个安装包。
+在预览的「文档设置」检查源码工作区、文档 Python 和可选图件目录，需要时指定 Toolbox 源码覆盖路径。
 预览后执行，ZIP 内包含已有 `.mltbx` 和 MATLAB 专用离线文档。分发清单留在 ZIP 外。
 文档保留十个模型的 MATLAB 算例、OOF 2.0 及 FieldCore 公共契约。图件目录有 PEC 记录时，文档附带 ARR 和 RAY。
 该流程使用现有安装包，无需 MATLAB、Doxygen、模型编译或求解。
@@ -101,9 +98,11 @@ python main.py local organize --manifest "D:\Toolbox\manifest.json" `
 有多个 `.mltbx` 时，用 `--include <ID>` 选择一个。
 需要使用另一个 Toolbox 工作树时传入 `--toolbox-source`，便携版终端调用还可传入 `--doc-python`。
 
-单台和多台主机使用同一个构建入口。克隆支持按名称选择远端分支，也可指定标签或提交。需要完整离线站点时，从「离线文档」选择 Python、Doxygen 和可选的图件目录。
+单台和多台主机使用同一个构建入口。克隆支持按名称选择远端分支，也可指定标签或提交。需要完整离线站点时，从「工具」打开「独立生成离线文档」，设置 Python、Doxygen 和可选的图件目录。
 
 MSVC 使用 x64 Visual Studio Build Tools 和官方 x64 CPython。原生 SDK、CLI、FieldCore 和独立 wheel 与 UCRT64 分开登记。完整 MATLAB 安装包与七库 Python 离线套件通过现有 UCRT64 入口交付。
+
+集成打包优先复用匹配的安装登记。已有完整 SDK 时直接读取。部分构件来自同一个兼容 Core 构建时，Release 在独立 SDK 中补齐缺项。组装阶段调用现有仅打包入口，MATLAB 与 Python 分别发布到本批 `integrations/windows/ucrt64/matlab/` 和 `integrations/windows/ucrt64/python/`，源安装目录与原生包继续供单库使用。集成包清单记录其配套构件。仅打包遇到缺项时列出所需构件。
 
 所有 Field 库使用相同的构建流程。Release 从各库的能力声明读取可用模型和执行后端，按目标主机查询环境，再按所选组件调用本库构建入口。选择 CUDA 时，Release 调用该库的 `tools/cuda/sdk.cmake`，让模型库按自身构建规则验证 Toolkit。可通过界面的 CUDA 开发目录或 `--cuda-root` 覆盖路径。当前 RAM 和 RAMGeo 提供 CUDA，使用 NVRTC 从源码生成 PTX，Python 绑定依所选产物启用。
 
@@ -111,7 +110,7 @@ Field 库新增 CUDA 后端时，在 `cmake/query.cmake` 的 `capabilities` 中�
 
 Windows 的构建和安装目录留空时，由 Release 在本机用户目录下分配短路径。UCRT64 和 MSVC 各有独立的构建记录，匹配的配置可以继续增量构建或仅打包。执行预览显示实际编译和安装目录。原生包和 wheel 在短路径暂存，完成后发布到所选分发目录。已有显式构建目录和安装目录仍可使用。如果 Windows 用户目录本身很深，可通过 `OPENOCEAN_SHORT_BUILD_ROOT` 指定一个可写的短目录。
 
-Linux 作业由服务器保留。Windows 断线后可在「任务中心」的「终端日志」重连，也可打开旧的 `plan.json` 再重连。关闭自动下载时，从「分发产物」选择一个 Linux 包下载。本批次的 `manifest.json` 汇总已完成的包。启用 API 文档时，Toolbox 用通过源码核对的成功产物生成一次站点和 ZIP。
+Linux 作业由服务器保留。Windows 断线后可在「任务与日志」的「终端日志」重连，也可打开旧的 `plan.json` 再重连。关闭自动下载时，可在交付预览选择 Linux 包下载。本批次的 `manifest.json` 汇总已完成的包。
 
 路径、分发版本号、克隆版本、产品勾选和构建参数自动保存在 EXE 同目录的 `config.json`。从源码启动时，文件位于 `main.py` 同目录。已有 Git 工作树以当前状态参与构建。克隆使用本机 Git 凭据。
 
@@ -133,9 +132,9 @@ Release 从各库根目录的 `asset.json` 读取语言、组件、模型、链�
 
 ### 随分发包附带 API 文档
 
-在「选择打包内容」为需要说明书的产品勾选「附带 API 文档」。本批成功打包的对应产品共用一个 Toolbox 样式的站点，在批次目录下的 `docs/` 查找站点与 ZIP。导航、搜索、参数卡片、调用代码和下载文件沿用实际分发范围。比如 RAMGeo C++ Shared 对应 RAMGeo 的 C++ 示例与动态链接说明。
+在交付预览勾选「生成匹配的离线文档」。Windows 和 Linux 成品共用一个 Toolbox 样式的站点和 ZIP，随交付存放于 `docs/`。导航、搜索、参数卡片、调用代码和下载文件按选中的成品裁剪。例如 RAMGeo C++ Shared 对应 RAMGeo 的 C++ 示例与动态链接说明。
 
-文档使用「离线文档」所选的 Python 和可选 `figures/` 目录。按需站点从各库的文本声明数据生成，无需 Doxygen。Release 在预览时可补齐 Toolbox 文档源码。「仅打包」从工作目录的 `documentation-cache/` 复用同范围站点。完整离线网站仍使用下节的独立入口。
+「文档设置」使用选定的 Python 和可选 `figures/` 目录。按需站点从各库的文本声明数据生成，无需 Doxygen。
 
 ### Windows 和 Linux 本地命令行
 
