@@ -87,6 +87,12 @@ python main.py local organize --manifest "D:\RayMode\manifest.json" --manifest "
 在预览的「文档设置」检查源码工作区、文档 Python 和可选图件目录，需要时指定 Toolbox 源码覆盖路径。
 预览后执行，ZIP 内包含已有 `.mltbx` 和 MATLAB 专用离线文档。分发清单留在 ZIP 外。
 文档保留十个模型的 MATLAB 算例、OOF 2.0 及 FieldCore 公共契约。图件目录有 PEC 记录时，文档附带 ARR 和 RAY。
+图件清单登记 `validationSummary` 时，「算例与验证」还显示该批归档的三路验收报告及逐项下载。
+报告随交付实际支持的模型、MATLAB 执行入口和 CUDA 能力裁剪。归档报告随文档交付，
+本次从成品执行的验收继续记录在 `validation/report.json`。
+NED 接口复测完成后，选择新批次的图件目录即可纳入跨版本有效输入和 OOF 对照汇总。
+同一份图件目录可以同时生成完整离线站点和按 MATLAB 成品能力筛选的报告。
+CUDA 专项按所选 `.mltbx` 内运行清单中实际登记的 RAM／RAMGeo 能力收录。
 该流程使用现有安装包，无需 MATLAB、Doxygen、模型编译或求解。
 
 ```powershell
