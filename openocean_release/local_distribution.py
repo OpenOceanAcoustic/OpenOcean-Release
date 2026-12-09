@@ -17,6 +17,7 @@ from .local_windows import fs_path
 
 LINKAGES = ("static", "shared")
 NATIVE_ARCHIVES = ("cli", "c", "cpp", "sdk", "matlab")
+MATLAB_RUNTIME_MANIFEST = "fsroot/runtime/win64/runtime-manifest.json"
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){2,3}")
 
 
@@ -390,12 +391,27 @@ def plan_distribution(artifacts, selected, version, output, layout, *,
 def check_matlab_installer(installer):
     try:
         with ZipFile(fs_path(installer.item.source)) as package:
-            required = {"fsroot/+openocean/docs.m", "fsroot/runtime/win64/runtime-manifest.json",
+            required = {"fsroot/+openocean/docs.m", MATLAB_RUNTIME_MANIFEST,
                         "fsroot/runtime/win64/bin/openocean-field-runner.exe"}
             if not required.issubset(package.namelist()):
                 raise ValueError("所选 .mltbx 缺少 Toolbox 接口或运算程序。")
     except BadZipFile as error:
         raise ValueError("所选 .mltbx 无法打开。") from error
+
+
+def matlab_cuda_models(item):
+    with ZipFile(fs_path(item.source)) as package:
+        try:
+            with package.open(MATLAB_RUNTIME_MANIFEST) as manifest:
+                runtimes = json.load(manifest)
+        except KeyError:
+            return set()
+    models = set()
+    for runtime in runtimes:
+        selection = runtime.get("selection", {})
+        if runtime.get("role") == "pe" and selection.get("device") == "cuda":
+            models.update(values(selection.get("models")))
+    return models & {"ram", "ramgeo"}
 
 
 def delivery_documentation(plan, work, current_figures=None):
@@ -404,7 +420,12 @@ def delivery_documentation(plan, work, current_figures=None):
     if current_figures:
         task["command"].extend(("--current-figures-dir", str(current_figures)))
     scope = Path(task["scope"])
-    save_json(scope, {"products": plan.products,
+    cuda_models = set().union(*(matlab_cuda_models(row.item) for row in plan.entries
+                               if row.status == "就绪" and matlab_installer(row.item)))
+    products = [dict(product, cuda_models=sorted(cuda_models))
+                if product["role"] == "toolbox" and "matlab" in product["bundle"].split("+")
+                else product for product in plan.products]
+    save_json(scope, {"products": products,
                       "repositories": {role: str(path) for role, path in repositories.items()}})
     executed = subprocess.run(task["command"], cwd=task["cwd"], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",

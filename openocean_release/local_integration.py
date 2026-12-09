@@ -61,7 +61,7 @@ def reusable_dependencies(msys, consumer, sources, work, requirements):
             record = read_json(path)
             selection = record["selection"]
             compiler_info = record["build_info"]
-            if (record["role"] != logical or record["host"] != HOST or record["provider_abi"] != 5
+            if (record["role"] != logical or record["host"] != HOST or record["provider_abi"] != 6
                     or record["version"] != policy[logical] or selection["linkage"] != kind
                     or selection["configuration"] != consumer.configuration or selection["device"] != "cpu"
                     or selection["models"] != BUNDLE_MODELS.get(logical, "none")

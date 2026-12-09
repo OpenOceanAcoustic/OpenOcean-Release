@@ -333,7 +333,7 @@ def check_bundle(sdk: Path, mode: str) -> None:
             continue
         data = read_json(path)
         selected = csv(data.get("selection", {}).get("components", ""))
-        if data.get("host") != HOST or data.get("provider_abi") != 5:
+        if data.get("host") != HOST or data.get("provider_abi") != 6:
             issues.append(f"{role} 平台或 provider ABI 不匹配")
         if mode == "matlab":
             required = "runner" if role == "core" else "cli"
