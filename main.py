@@ -12,6 +12,10 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--version"]:
+        from openocean_release import VERSION_TEXT
+        print(VERSION_TEXT)
+        return 0
     if len(args) == 2 and args[0] == "--desktop-worker":
         from openocean_release.local_runner import run_worker
         return run_worker(Path(args[1]))
@@ -43,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args or args in (["-h"], ["--help"]):
             print("OpenOcean Release\n"
+                  "  python3 main.py --version         show software version\n"
                   "  python3 main.py init              create ignored release.local.py\n"
                   "  python3 main.py plan              show choices without server config\n"
                   "  python3 main.py submit preview    build a private server preview\n"

@@ -28,7 +28,7 @@ def parser() -> argparse.ArgumentParser:
         "--target", action="append", default=[], metavar="TARGET",
         help="package only the named component; repeatable. One of: "
              "linux-native, windows-native, linux-python, windows-python, matlab")
-    result.add_argument("--version", help="override auto release version")
+    result.add_argument("--version", help="override auto release version. Use --version alone for the tool version")
     result.add_argument("--notes-text", help="Markdown release body to seal with the build")
     result.add_argument("--ref", action="append", default=[], metavar="SOURCE=REF")
     result.add_argument("--resume", help="resume an existing release ID")
@@ -112,6 +112,10 @@ def _print_plan(release: ReleaseConfig, runner: RunnerConfig) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--version"]:
+        from openocean_release import VERSION_TEXT
+        print(VERSION_TEXT)
+        return 0
     if args[:1] == ["local"]:
         from .local_cli import main as local_main
         return local_main(args[1:])

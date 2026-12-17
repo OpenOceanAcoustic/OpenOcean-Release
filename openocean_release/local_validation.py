@@ -52,20 +52,34 @@ def collect_figures(directory, sources):
         return None
     directory.mkdir()
     entries = {}
+    features = {}
+    def copy_member(root, member):
+        source = safe_member(root, member)
+        target = safe_member(directory, member)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
     for root in sources:
         data = json.loads((root / "manifest.json").read_text(encoding="utf-8-sig"))
         for row in data["figures"]:
             key = row["case"], row["model"], row["kind"]
             if key in entries:
                 continue
-            for slot in ("input", "standalone", "fieldcore"):
+            for slot in ("input", "standalone", "fieldcore", "fieldcaseInput", "fieldcase"):
                 if row.get(slot):
-                    source = safe_member(root, row[slot])
-                    target = safe_member(directory, row[slot])
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, target)
+                    copy_member(root, row[slot])
             entries[key] = row
-    json_write(directory / "manifest.json", {"schema": "openocean.docs.figures/v1", "figures": list(entries.values())})
+        for row in data.get("results", ()):
+            if row["id"] in features:
+                continue
+            for key in ("input", "fieldcaseInput", "fieldcaseSource"):
+                if row.get(key):
+                    copy_member(root, row[key])
+            for path in row["files"].values():
+                copy_member(root, path)
+            features[row["id"]] = row
+    json_write(directory / "manifest.json", {"schema": "openocean.docs.figures/v1",
+        "figures": list(entries.values()), "results": list(features.values())})
     return directory
 
 

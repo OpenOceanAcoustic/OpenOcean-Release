@@ -9,7 +9,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-import tomllib
+from datetime import datetime, timezone
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -45,8 +45,9 @@ def main():
     options = arguments.parse_args()
     if sysconfig.get_platform() != "win-amd64":
         arguments.error("Use an official Windows x64 CPython virtual environment for the desktop build.")
-    with (ROOT / "pyproject.toml").open("rb") as config:
-        version = tomllib.load(config)["project"]["version"]
+    version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+    if len(version.split(".")) != 3 or not all(part.isdigit() for part in version.split(".")):
+        raise ValueError("Expected major.minor.patch in VERSION")
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     filename = f"{NAME}-{version}-win-x64.zip"
@@ -54,8 +55,11 @@ def main():
     environment["PYTHONNOUSERSITE"] = "1"
     with tempfile.TemporaryDirectory(prefix=".desktop-", dir=output) as staging:
         folder = Path(staging)
+        hook = folder / "release_build.py"
+        stamp = (version, f"built {datetime.now(timezone.utc):%Y-%m-%d} UTC")
+        hook.write_text(f"import sys\nsys._openocean_release_build = {stamp!r}\n", encoding="ascii")
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--noupx", "--onedir",
-                        "--windowed", "--name", NAME, "--distpath", str(folder / "dist"),
+                        "--runtime-hook", str(hook), "--windowed", "--name", NAME, "--distpath", str(folder / "dist"),
                         "--workpath", str(folder / "work"), "--specpath", str(folder / "spec"),
                         "--paths", str(ROOT), str(ROOT / "tools/desktop_entry.py")], cwd=ROOT,
                        env=environment, check=True)
@@ -65,6 +69,7 @@ def main():
         worker_source = app / "server-source"
         (worker_source / "openocean_release").mkdir(parents=True)
         shutil.copy2(ROOT / "main.py", worker_source / "main.py")
+        shutil.copy2(ROOT / "VERSION", worker_source / "VERSION")
         for path in (ROOT / "openocean_release").glob("*.py"):
             shutil.copy2(path, worker_source / "openocean_release" / path.name)
         copy_licenses(app / "licenses")

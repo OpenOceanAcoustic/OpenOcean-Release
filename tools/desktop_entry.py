@@ -27,12 +27,19 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--desktop-worker":
         from openocean_release.local_runner import run_worker
         raise SystemExit(run_worker(Path(sys.argv[2])))
-    if sys.argv[1:2] == ["local"]:
+    if sys.argv[1:2] == ["local"] or sys.argv[1:] == ["--version"]:
         redirected_console()
         if "--quiet" not in sys.argv and sys.stdout is None:
             if ctypes.windll.kernel32.AttachConsole(0xFFFFFFFF):
                 sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
                 sys.stderr = sys.stdout
+        if sys.argv[1:] == ["--version"]:
+            from openocean_release import VERSION_TEXT
+            if sys.stdout is None:
+                ctypes.windll.user32.MessageBoxW(None, VERSION_TEXT, "OpenOcean Release", 0)
+            else:
+                print(VERSION_TEXT, flush=True)
+            raise SystemExit(0)
         from openocean_release.local_cli import main
         raise SystemExit(main(sys.argv[2:]))
     from openocean_release.desktop import show

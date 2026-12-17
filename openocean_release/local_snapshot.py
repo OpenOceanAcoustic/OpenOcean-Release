@@ -9,7 +9,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 DIRECTORIES = {"apps", "bindings", "cmake", "docs", "examples", "include", "kernels",
                "modules", "openocean_release", "python", "scripts", "src", "third-party",
                "toolbox", "tools", "matlab", "mex", "experiments"}
-ROOT_FILES = {"CMakeLists.txt", "asset.json", "build.sh", "build-tui.sh", "main.py",
+ROOT_FILES = {"VERSION", "CMakeLists.txt", "asset.json", "build.sh", "build-tui.sh", "main.py",
               "pyproject.toml", "setup.py", "setup.cfg", "MANIFEST.in", "README.md",
               "LICENSE", "LICENSE.txt", "LICENSE.md", "THIRD_PARTY_NOTICES.md"}
 IGNORED = {".git", ".deps", "__pycache__", "node_modules", ".venv", "venv"}
