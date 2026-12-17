@@ -12,6 +12,9 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["inspect"]:
+        from openocean_release.inspect_binary import main as inspect_main
+        return inspect_main(args[1:])
     if args == ["--version"]:
         from openocean_release import VERSION_TEXT
         print(VERSION_TEXT)
@@ -48,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args or args in (["-h"], ["--help"]):
             print("OpenOcean Release\n"
                   "  python3 main.py --version         show software version\n"
+                  "  python3 main.py inspect FILE       inspect embedded OpenOcean versions offline\n"
                   "  python3 main.py init              create ignored release.local.py\n"
                   "  python3 main.py plan              show choices without server config\n"
                   "  python3 main.py submit preview    build a private server preview\n"
