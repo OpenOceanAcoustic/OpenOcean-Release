@@ -2,6 +2,8 @@
 
 源码库各自运行 CI；这个仓库负责把指定源码 SHA 编译成包、在 ci_server 封存，并按需公开发布。日常操作在任意已获仓库权限的账户下进行，不必在这台电脑上编译，也不用修改 YAML 或提交一次性配置。
 
+**查询版本**　运行 `OpenOcean-Release.exe --version` 查看便携版的版本与构建日期。源码使用 `python main.py --version`，安装后的命令使用 `openocean-release --version`。软件版本来自 [VERSION](VERSION)，发版整理中的 `--version <分发号>` 仍指定交付版本。
+
 ## 日常操作
 
 首次使用先在仓库目录执行 `python3 -m pip install -r requirements.txt`；本机只需 Python、PyYAML 和 GitHub CLI。
