@@ -112,6 +112,9 @@ def _print_plan(release: ReleaseConfig, runner: RunnerConfig) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["inspect"]:
+        from .inspect_binary import main as inspect_main
+        return inspect_main(args[1:])
     if args == ["--version"]:
         from openocean_release import VERSION_TEXT
         print(VERSION_TEXT)

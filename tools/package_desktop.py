@@ -66,6 +66,12 @@ def main():
         app = folder / "dist" / NAME
         if not (app / (NAME + ".exe")).is_file() or not list(app.rglob("qwindows.dll")):
             raise RuntimeError("Portable application or Qt Windows platform plugin is missing.")
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--noupx", "--onefile",
+                        "--console", "--name", "openocean-inspect", "--distpath", str(app),
+                        "--add-data", f"{ROOT / 'VERSION'}{os.pathsep}.",
+                        "--workpath", str(folder / "work"), "--specpath", str(folder / "spec"),
+                        str(ROOT / "openocean_release/inspect_binary.py")],
+                       cwd=ROOT, env=environment, check=True)
         worker_source = app / "server-source"
         (worker_source / "openocean_release").mkdir(parents=True)
         shutil.copy2(ROOT / "main.py", worker_source / "main.py")
@@ -92,6 +98,7 @@ def main():
             "MATLAB 交付：导入清单后，在交付预览勾选一个完整 .mltbx，再选择「MATLAB 交付」。\n"
             "在「工具 → 独立生成离线文档」设置文档 Python、含 Core 与 Toolbox 的源码工作区和可选图件目录。\n"
             "若 Toolbox 使用单独工作树，在「本机源码与分支」指定它。请使用包含 MATLAB 专用文档生成器的 Toolbox 源码。\n"
+            "离线查询版本：openocean-inspect.exe 文件路径 --json。\n"
             "配置自动保存到 OpenOcean-Release.exe 同目录的 config.json。\n"
             "「构建选项」提供终端命令预览。窗口关闭时保存选项。\n",
             encoding="utf-8-sig")

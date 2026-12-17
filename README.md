@@ -4,6 +4,18 @@
 
 **查询版本**　运行 `OpenOcean-Release.exe --version` 查看便携版的版本与构建日期。源码使用 `python main.py --version`，安装后的命令使用 `openocean-release --version`。软件版本来自 [VERSION](VERSION)，发版整理中的 `--version <分发号>` 仍指定交付版本。
 
+### 离线识别 OpenOcean 来源
+
+```powershell
+.\openocean-inspect.exe .\OceanSimulator.exe
+.\openocean-inspect.exe .\OceanSimulator.exe --search-dir .\bin --json
+python main.py inspect .\client.exe .\model.dll
+```
+
+安装 Python 包后也可运行 `openocean-inspect` 或 `openocean-release inspect`。工具只读文件，不启动待检程序、不加载待检库。支持按记录识别 Windows、Linux、静态库、Python 扩展和 WASM。输出包含编译日期、库版本、模型、编译器、源码基线、链接方式与依赖 ID。`--json` 为每个输入返回一项，`components` 以 ID 相连，`unresolved` 列出缺项或同名候选。
+
+`embedded` 表示文件自身包含记录。普通 PE 导入表和 ELF 动态节可定位相邻目录或 `--search-dir` 提供的动态库，`candidate` 仅表示本地匹配。静态库尚未链接时，同目录的其他归档也可以作为候选。此工具不复现系统加载器的运行时选择。退出码 0 表示每个输入均识别到记录，1 表示有输入未识别到，2 表示参数或文件错误。旧二进制和被移除的记录可能无法识别，记录本身没有数字签名。
+
 ## 日常操作
 
 首次使用先在仓库目录执行 `python3 -m pip install -r requirements.txt`；本机只需 Python、PyYAML 和 GitHub CLI。
